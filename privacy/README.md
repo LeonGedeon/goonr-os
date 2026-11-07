@@ -182,12 +182,38 @@ The flash test also verified: partition 3 appended at sector 3409920 (after the
 ISO), LUKS2 label `ARTIX_PERSIST`, ext4 label `ARTIX_PERSIST_FS`, and a marker
 file surviving close/re-open.
 
-**Still to verify on the rebuilt ISO / real stick:** normal desktop shutdown
-(not `init=/bin/sh`) must unmount the overlay and close `artix_persist` before
-power-off, and the new keymap and package trims must be boot-tested.
+### Hardened rebuild (2026-11-07 19:52)
+
+SHA-256 `071a426ceaa168d4a62bd43b76a8693af01546c49e93e439da60727574219ce5`.
+
+- `build-privacy.sh` exited 0; all initramfs checks printed `ok`
+  (`hooks/artix`, `usr/bin/cryptsetup`, `dm-crypt`, `13-dm-disk.rules`,
+  `keymap.bin`, `shutdown`), and the hook/shutdown copies match `privacy/`.
+- `keymap.bin` is byte-identical to `loadkeys -b sk-qwertz` (and differs from
+  the US map), so the LUKS prompt uses Slovak QWERTZ.
+- Rootfs `/etc/vconsole.conf` contains `KEYMAP=sk-qwertz`.
+- Rootfs `pacman.conf` repositories: `system`, `world`, `galaxy`, `universe`,
+  `lib32`. No `*-gremlins`, no `chaotic-aur`.
+- No `calamares`, `cupsd`, `bluetoothd`, `NetworkManager` or `hexchat`
+  binaries. `livefs` `boot.d`: `acpid artix-live connmand cronie
+  dinit-user-spawn lightdm metalog pacman-init`; user `boot.d`: `dbus pipewire
+  pipewire-pulse wireplumber`.
+- `bluez-libs` and `libcups` remain only as dependency libraries; the inert
+  Calamares config directories remain without the binary; `nfs-utils` remains
+  from the shared base profile.
+- `rootfs.img` and `livefs.img` md5 sidecars verified.
+- Unprivileged plain-persistence gate (`qemu-plain-test.py`): ext4 on p3 is
+  accepted with the unencrypted warning, becomes the overlay upper, and a
+  marker survives a reboot; ext2 with the same label is refused and the system
+  falls back to tmpfs with no marker.
+
+**Still to verify on the real stick:** normal desktop shutdown (not
+`init=/bin/sh`) must unmount the overlay and close `artix_persist` before
+power-off, and the LUKS prompt/keymap plus the package trims must be
+boot-tested after flashing.
 
 Harness: `privacy/tests/test-flash.sh`, `privacy/tests/qemu-test.py`,
-`privacy/tests/qemu-boot-check.py`.
+`privacy/tests/qemu-boot-check.py`, `privacy/tests/qemu-plain-test.py`.
 
 ## Notes
 
