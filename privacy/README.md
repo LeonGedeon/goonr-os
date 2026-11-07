@@ -49,14 +49,26 @@ These are deliberate changes made before writing the image to a physical stick:
   `broadcom-wl`, `virtualbox-guest-utils`, `nbd`, `mkinitcpio-nfs-utils`,
   `networkmanager-dinit` and the unused openrc/runit/s6 package blocks are
   gone. The image is dinit-only.
-- **Shutdown:** `privacy/artix_shutdown` replaces the stock shutdown helper.
-  It unmounts the persistent cowspace and closes the LUKS mapper *before*
-  `dmsetup remove_all`, so a normal poweroff has a chance to flush the overlay.
+- **Shutdown teardown:** dinit's `/usr/lib/dinit/shutdown-hook` handles
+  overlay unmount and LUKS mapper close on normal poweroff (it runs
+  `umount -r -a`, `mount -n -o remount,ro /`, `sync`, `cryptsetup remaining
+  stop`). `privacy/artix_shutdown` is **not installed in the initramfs**:
+  the initramfs ends with `exec ... switch_root /sysroot "$init"` and never
+  reaches its `/shutdown` script on a normal boot. The QEMU desktop poweroff
+  left p3 dirty. **Unresolved (likely cause, not yet confirmed):** `umount -r
+  -a` cannot unmount the ext4 under
+  `/run/artix/cowspace` while the root overlay uses it as upperdir, so it is
+  only remounted read-only and `cryptsetup remaining stop` cannot close the
+  mapper. Check the state after a QEMU desktop poweroff with `dumpe2fs -h` on
+  the unlocked p3 before trusting day-to-day persistence.
 - **Stale container cleanup:** `flash-usb.sh` zeroes the first 256 MiB of the
   new p3 before `luksFormat`. When the new ISO is smaller than the previous
   one, the old p3 starts inside the new p3; without this its LUKS header would
   survive in plaintext inside the new data area.
-- **Artools library:** only `privacy/artools-lib.patch` is kept; the build
+- **Artools library:** only `privacy/artools-lib.patch` is kept (it patches
+  `iso/initcpio.sh` for the hook/keymap and `iso/services.sh` for the
+  `userspawn` boot.d link, and was regenerated with `diff -u` against the stock
+  files on 2026-11-07 after a hand-edited version corrupted it); the build
   script copies `/usr/share/artools/lib` to `/tmp/opencode/artools-lib`,
   dry-runs the patch (failing clearly on upstream drift), then builds with the
   patched copy via `LIBDIR`. The full library is no longer vendored.
@@ -68,7 +80,7 @@ These are deliberate changes made before writing the image to a physical stick:
 |---|---|
 | `initcpio/artix` | Patched Artix initramfs hook (unlock + safe overlay persistence) |
 | `initcpio/install-artix` | Patched mkinitcpio install hook (cryptsetup, dm-crypt, crypto modules) |
-| `artix_shutdown` | Shutdown helper that unmounts cowspace and closes the LUKS mapper |
+| `artix_shutdown` | Reference shutdown implementation (no longer installed in initramfs; dinit's shutdown-hook handles teardown) |
 | `vconsole.conf` | Initramfs/runtime keymap (`sk-qwertz`) |
 | `artools-lib.patch` | The only artools change; applied to a temporary copy at build time |
 | `build-privacy.sh` | Incremental ISO rebuild (bootfs; rootfs/livefs on profile change) + verification |
@@ -189,22 +201,30 @@ The flash test also verified: partition 3 appended at sector 3409920 (after the
 ISO), LUKS2 label `ARTIX_PERSIST`, ext4 label `ARTIX_PERSIST_FS`, and a marker
 file surviving close/re-open.
 
-### Hardened rebuild (2026-11-07 19:52)
+### Hardened rebuild (2026-11-07 21:46)
 
-SHA-256 `071a426ceaa168d4a62bd43b76a8693af01546c49e93e439da60727574219ce5`.
+SHA-256 `e4622f9d4150c25e76102e4f86d403e2e34bbb563912b31da55d779820d4190f`.
 
 - `build-privacy.sh` exited 0; all initramfs checks printed `ok`
   (`hooks/artix`, `usr/bin/cryptsetup`, `dm-crypt`, `13-dm-disk.rules`,
-  `keymap.bin`, `shutdown`), and the hook/shutdown copies match `privacy/`.
+  `keymap.bin`), and the hook copy matches `privacy/initcpio/artix`.
+- New CI-style check: the build now fails if any symlink under
+  `/etc/dinit.d` in `livefs` or `rootfs` is dangling (the livefs links are
+  resolved against a union of both images).
+- Fixed the dangling `dinit-user-spawn` entry: `userspawn` replaced that
+  service (`userspawn-dinit` provides `init-userspawn`/`dinit-user-spawn`), so
+  `privacy/artools-lib.patch` now links `/etc/dinit.d/userspawn` and tolerates
+  a rootfs that already ships the entry. The `dinit` boot log no longer prints
+  `Ignoring unresolved dependency 'dinit-user-spawn'`.
 - `keymap.bin` is byte-identical to `loadkeys -b sk-qwertz` (and differs from
   the US map), so the LUKS prompt uses Slovak QWERTZ.
 - Rootfs `/etc/vconsole.conf` contains `KEYMAP=sk-qwertz`.
 - Rootfs `pacman.conf` repositories: `system`, `world`, `galaxy`, `universe`,
   `lib32`. No `*-gremlins`, no `chaotic-aur`.
 - No `calamares`, `cupsd`, `bluetoothd`, `NetworkManager` or `hexchat`
-  binaries. `livefs` `boot.d`: `acpid artix-live connmand cronie
-  dinit-user-spawn lightdm metalog pacman-init`; user `boot.d`: `dbus pipewire
-  pipewire-pulse wireplumber`.
+  binaries. `livefs` `boot.d`: `acpid artix-live connmand cronie lightdm
+  metalog pacman-init`; `rootfs` `boot.d` adds `logind` and `userspawn`; user
+  `boot.d`: `dbus pipewire pipewire-pulse wireplumber`.
 - `bluez-libs` and `libcups` remain only as dependency libraries; the inert
   Calamares config directories remain without the binary; `nfs-utils` remains
   from the shared base profile.
@@ -213,11 +233,13 @@ SHA-256 `071a426ceaa168d4a62bd43b76a8693af01546c49e93e439da60727574219ce5`.
   accepted with the unencrypted warning, becomes the overlay upper, and a
   marker survives a reboot; ext2 with the same label is refused and the system
   falls back to tmpfs with no marker.
+- Graphical boot in QEMU (stock cmdline, no `console=` override, bochs-display
+  KMS): lightdm autologins `artix` and the X session is live at ~10 s.
+  `Ctrl+Alt+F2` shows a text VT (3 colours) and `Ctrl+Alt+F7` returns to the
+  graphical session, which proves an X server owns VT7.
 
-**Still to verify on the real stick:** normal desktop shutdown (not
-`init=/bin/sh`) must unmount the overlay and close `artix_persist` before
-power-off, and the LUKS prompt/keymap plus the package trims must be
-boot-tested after flashing.
+**Still to verify on the real stick:** LUKS prompt/keymap, persistence marker,
+  and the package trims must be boot-tested after flashing.
 
 Harness: `privacy/tests/test-flash.sh`, `privacy/tests/qemu-test.py`,
 `privacy/tests/qemu-boot-check.py`, `privacy/tests/qemu-plain-test.py`.

@@ -26,7 +26,6 @@ export PRIVACY_DIR=${WORKSPACE}/privacy
 echo "==> Checking privacy hook files"
 for f in "${PRIVACY_DIR}/initcpio/artix" \
          "${PRIVACY_DIR}/initcpio/install-artix" \
-         "${PRIVACY_DIR}/artix_shutdown" \
          "${PRIVACY_DIR}/vconsole.conf" \
          "${PRIVACY_DIR}/artools-lib.patch"; do
     [[ -f $f ]] || { echo "ERROR: missing $f" >&2; exit 1; }
@@ -85,7 +84,7 @@ lsinitcpio -l "$INITRAMFS" > "${TMP_DIR}/initramfs-list.txt"
 status=0
 # ext4 is builtin in the Artix kernel (CONFIG_EXT4_FS=y), so no ext4.ko.
 for pat in 'hooks/artix' 'usr/bin/cryptsetup' 'dm-crypt' '13-dm-disk.rules' \
-           'keymap.bin' 'shutdown'; do
+           'keymap.bin'; do
     if grep -q "$pat" "${TMP_DIR}/initramfs-list.txt"; then
         echo "  ok: $pat"
     else
@@ -94,7 +93,7 @@ for pat in 'hooks/artix' 'usr/bin/cryptsetup' 'dm-crypt' '13-dm-disk.rules' \
     fi
 done
 
-echo "==> Verifying the hook and shutdown text inside the initramfs"
+echo "==> Verifying the privacy hook text inside the initramfs"
 rm -rf "$EXTRACT_DIR"
 mkdir -p "$EXTRACT_DIR"
 (
@@ -107,13 +106,56 @@ else
     echo "  ERROR: hooks/artix does not match ${PRIVACY_DIR}/initcpio/artix"
     status=1
 fi
-if cmp -s "$EXTRACT_DIR/shutdown" "${PRIVACY_DIR}/artix_shutdown"; then
-    echo "  ok: shutdown matches privacy/artix_shutdown"
-else
-    echo "  ERROR: shutdown does not match ${PRIVACY_DIR}/artix_shutdown"
-    status=1
-fi
 rm -rf "$EXTRACT_DIR"
+
+echo "==> Verifying dinit service symlinks inside the ISO"
+# A dangling /etc/dinit.d/boot.d entry makes dinit print
+# "Ignoring unresolved dependency ..." and silently skips that service.
+# The livefs overlay only carries the boot.d links; the service definitions
+# usually live in the rootfs, so both trees are checked against each other.
+ISO_FILE=$(ls -1 "${ISO_DIR}"/*.iso | head -1)
+for img in livefs rootfs; do
+    rm -rf "${TMP_DIR}/iso-${img}" "${TMP_DIR}/sq-${img}"
+    mkdir -p "${TMP_DIR}/iso-${img}"
+    bsdtar -xf "${ISO_FILE}" -C "${TMP_DIR}/iso-${img}" "LiveOS/${img}.img"
+    SQ="${TMP_DIR}/iso-${img}/LiveOS/${img}.img"
+    unsquashfs -q -f -d "${TMP_DIR}/sq-${img}" "$SQ" etc/dinit.d >/dev/null
+    if unsquashfs -l "$SQ" 2>/dev/null | grep -qx 'squashfs-root/usr/lib/dinit.d'; then
+        unsquashfs -q -f -d "${TMP_DIR}/sq-${img}" "$SQ" usr/lib/dinit.d >/dev/null
+    fi
+    rm -rf "${TMP_DIR}/iso-${img}"
+done
+
+if ! dangling=$(python3 - "${TMP_DIR}/sq-livefs" "${TMP_DIR}/sq-rootfs" <<'PY'
+import os, sys
+
+roots = sys.argv[1:]
+bad = []
+for root in roots:
+    for dirpath, dirnames, files in os.walk(os.path.join(root, "etc/dinit.d")):
+        for name in dirnames + files:
+            path = os.path.join(dirpath, name)
+            if not os.path.islink(path):
+                continue
+            target = os.readlink(path)
+            if target.startswith("/"):
+                candidates = [os.path.join(r, target.lstrip("/")) for r in roots]
+            else:
+                candidates = [os.path.join(dirpath, target)]
+            if not any(os.path.exists(os.path.normpath(c)) for c in candidates):
+                bad.append("%s: %s -> %s" % (os.path.basename(root),
+                                             os.path.relpath(path, root), target))
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+); then
+    echo "  ERROR: dangling dinit symlinks in the ISO:"
+    echo "$dangling" | sed 's/^/    /'
+    status=1
+else
+    echo "  ok: no dangling dinit service symlinks"
+fi
+rm -rf "${TMP_DIR}/sq-livefs" "${TMP_DIR}/sq-rootfs"
 
 echo "==> ISO"
 ls -lh "${ISO_DIR}"

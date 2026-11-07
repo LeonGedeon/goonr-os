@@ -1,6 +1,6 @@
 --- a/iso/initcpio.sh
 +++ b/iso/initcpio.sh
-@@ -11,6 +11,32 @@
+@@ -11,6 +11,25 @@
      [[ "${profile}" == 'base' ]] && mkinitcpio_conf=mkinitcpio-pxe.conf
      k=$(<"$mnt"/usr/src/linux/version)
  
@@ -21,15 +21,25 @@
 +            install -Dm644 "${PRIVACY_DIR}/vconsole.conf" \
 +                "$mnt/etc/vconsole.conf"
 +        fi
-+
-+        # Unmount the persistent overlay and close the LUKS mapper before the
-+        # stock artix_shutdown hook tears down device-mapper/loop devices.
-+        if [[ -f "${PRIVACY_DIR}/artix_shutdown" ]]; then
-+            install -Dm755 "${PRIVACY_DIR}/artix_shutdown" \
-+                "$mnt/etc/initcpio/artix_shutdown"
-+        fi
 +    fi
 +
      if [[ -v key_export ]]; then
          exec {ARTIX_GNUPG_FD}<"${key_export}"
          export ARTIX_GNUPG_FD
+--- a/iso/services.sh
++++ b/iso/services.sh
+@@ -90,7 +90,13 @@
+             warning "Service %s not found. Skipping." "$svc"
+         fi
+     done
+-    chroot "$mnt" ln -s /usr/lib/dinit.d/dinit-user-spawn /etc/dinit.d/boot.d/ &>/dev/null
++    # userspawn replaced dinit-user-spawn (package userspawn-dinit, which
++    # provides init-userspawn/dinit-user-spawn).  Link the service that really
++    # exists, and tolerate a rootfs that already ships the boot.d entry, so
++    # boot.d never contains a dangling symlink.
++    if [[ ! -e "$mnt"/etc/dinit.d/boot.d/userspawn && -f "$mnt"/etc/dinit.d/userspawn ]]; then
++        chroot "$mnt" ln -s /etc/dinit.d/userspawn /etc/dinit.d/boot.d/ &>/dev/null
++    fi
+ }
+ 
+ add_user_svc_dinit(){

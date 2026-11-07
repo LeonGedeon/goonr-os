@@ -38,7 +38,7 @@ rootfs:
       - pipewire-dinit
       - pipewire-pulse-dinit
       - wireplumber-dinit
-      - dinit-user-spawn
+      - userspawn-dinit
       - lightdm-dinit
       - metalog-dinit
       - connman-dinit
