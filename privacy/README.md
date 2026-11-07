@@ -52,6 +52,10 @@ These are deliberate changes made before writing the image to a physical stick:
 - **Shutdown:** `privacy/artix_shutdown` replaces the stock shutdown helper.
   It unmounts the persistent cowspace and closes the LUKS mapper *before*
   `dmsetup remove_all`, so a normal poweroff has a chance to flush the overlay.
+- **Stale container cleanup:** `flash-usb.sh` zeroes the first 256 MiB of the
+  new p3 before `luksFormat`. When the new ISO is smaller than the previous
+  one, the old p3 starts inside the new p3; without this its LUKS header would
+  survive in plaintext inside the new data area.
 - **Artools library:** only `privacy/artools-lib.patch` is kept; the build
   script copies `/usr/share/artools/lib` to `/tmp/opencode/artools-lib`,
   dry-runs the patch (failing clearly on upstream drift), then builds with the
@@ -116,9 +120,12 @@ The script:
 4. asks you to type the exact device path (not `ERASE`);
 5. `dd`s the ISO to the whole device (keeps the ISO's MBR/UEFI boot code);
 6. appends MBR partition 3 right after the ISO;
-7. LUKS2-formats partition 3 (label `ARTIX_PERSIST`, argon2id, 256 MiB memory)
+7. zeroes the first 256 MiB of p3 (`WIPE_HEAD_MIB=` overrides). This removes a
+   stale LUKS header from an older, larger ISO that would otherwise sit in
+   plaintext inside the new container;
+8. LUKS2-formats partition 3 (label `ARTIX_PERSIST`, argon2id, 256 MiB memory)
    and asks for the passphrase;
-8. creates ext4 (label `ARTIX_PERSIST_FS`) inside it.
+9. creates ext4 (label `ARTIX_PERSIST_FS`) inside it.
 
 At boot, entering the passphrase gives full persistence; pressing Enter or
 failing three times gives a normal volatile live session.

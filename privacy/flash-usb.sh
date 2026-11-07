@@ -111,6 +111,14 @@ for _ in $(seq 1 15); do
 done
 [[ -b $PART ]] || die "partition $PART did not appear"
 
+# When the new ISO is smaller than the old one, the previous persistence
+# partition starts *inside* the new p3.  Its LUKS header would then survive in
+# plaintext inside the new (encrypted) data area.  Zero the leading region so
+# the old header/keyslots are gone even if the old passphrase is known.
+WIPE_HEAD_MIB=${WIPE_HEAD_MIB:-256}
+echo "==> Clearing the first ${WIPE_HEAD_MIB} MiB of $PART (stale signatures/headers)"
+dd if=/dev/zero of="$PART" bs=1M count="$WIPE_HEAD_MIB" conv=fsync status=none
+
 echo "==> Wiping old signatures on $PART"
 wipefs -a "$PART" >/dev/null
 
