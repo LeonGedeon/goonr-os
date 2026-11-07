@@ -1,0 +1,52 @@
+# Privacy USB test harness
+
+These scripts used to live in `/tmp/opencode` (tmpfs) and disappeared on
+reboot. They now live with the project.
+
+## Prerequisites
+
+- Run as root (the loop image and LUKS devices need it).
+- `qemu-system-x86_64`, KVM, `cryptsetup`, `xorriso`, `sfdisk`, `blkid`.
+- A recent ISO in `iso/xfce/` (or set `ISO=/path/to.iso`).
+- `/tmp/opencode` must exist; `build-privacy.sh` and the tests create it.
+
+## Flash test (loop image, no real USB)
+
+```bash
+sudo privacy/tests/test-flash.sh
+```
+
+This creates a 2.5 GiB image under `/tmp/opencode/usbtest`, runs
+`privacy/flash-usb.sh` against the loop device, and verifies the LUKS and ext4
+labels plus a marker surviving close/re-open. The new flash script asks you to
+type the device path; the test pipes `/dev/loopN` automatically.
+
+## QEMU persistence scenarios
+
+```bash
+sudo privacy/tests/qemu-test.py write verify wrong skip
+```
+
+The script extracts the kernel, microcode and initramfs from the ISO if needed.
+`write` unlocks persistence and writes a marker, `verify` reboots and checks it,
+`wrong` enters three bad passphrases, `skip` presses Enter. All four should
+finish without an interactive root shell.
+
+Test passphrase: `testpass123` (or set `PASS=...`). The test key file is
+`/tmp/opencode/luks-test.key` and must not have a trailing newline.
+
+## Shutdown test (still required on real hardware)
+
+The old verification only used `init=/bin/sh`, so it never exercised dinit's
+normal shutdown path. On the real stick:
+
+1. Boot, unlock persistence, log in to the desktop.
+2. Create a marker, e.g. `echo ok | sudo tee /root/shutdown-marker`.
+3. Shut down normally from the desktop menu (or `sudo dinitctl shutdown`).
+4. Confirm the machine powers off without dropping to an emergency/root shell.
+5. Boot again, unlock, and confirm the marker is still present.
+
+The shutdown helper (`privacy/artix_shutdown`) unmounts
+`/run/artix/cowspace` and closes the recorded LUKS mapper before
+`dmsetup remove_all`. If a real shutdown leaves the mapper busy or the marker
+missing, capture the console log and adjust the order in that script.

@@ -1,0 +1,22 @@
+#!/bin/sh
+
+BINDIR=${BINDIR:-/usr/bin}
+DATADIR=${DATADIR:-/usr/share}
+
+# Ensure the user directories are created, some DEs (MATE)
+# create them after autostart scripts are run
+xdg-user-dirs-update --force
+
+xdg=$(xdg-user-dir DESKTOP)
+src="${DATADIR}"/applications
+
+# Use cp instead of symlinks because ugly arrows or no proper icons
+if [ -f "${BINDIR}"/calamares-config-switcher ]; then
+    launcher='calamares-config-switcher.desktop'
+    cp "$src/$launcher" "$xdg/$launcher"
+    # Cinnamon needs this
+    chmod +x "$xdg/$launcher"
+fi
+
+# Intentionally do not copy the artix-docs PDFs or create README.txt
+# on the live desktop.

@@ -1,0 +1,35 @@
+--- a/iso/initcpio.sh
++++ b/iso/initcpio.sh
+@@ -11,6 +11,32 @@
+     [[ "${profile}" == 'base' ]] && mkinitcpio_conf=mkinitcpio-pxe.conf
+     k=$(<"$mnt"/usr/src/linux/version)
+ 
++    # Privacy persistence: replace the stock artix hook/install with the
++    # versions that unlock an encrypted persistent volume before mounting
++    # the writable root overlay.
++    if [[ -n "${PRIVACY_DIR:-}" && -f "${PRIVACY_DIR}/initcpio/artix" ]]; then
++        msg "Installing privacy persistence initramfs hook ..."
++        install -Dm644 "${PRIVACY_DIR}/initcpio/artix" \
++            "$mnt/etc/initcpio/hooks/artix"
++        install -Dm755 "${PRIVACY_DIR}/initcpio/install-artix" \
++            "$mnt/etc/initcpio/install/artix"
++
++        # The initramfs keymap hook reads /etc/vconsole.conf.  Install the
++        # privacy keymap so the LUKS passphrase prompt uses the same layout
++        # as the running console (default: Slovak QWERTZ).
++        if [[ -f "${PRIVACY_DIR}/vconsole.conf" ]]; then
++            install -Dm644 "${PRIVACY_DIR}/vconsole.conf" \
++                "$mnt/etc/vconsole.conf"
++        fi
++
++        # Unmount the persistent overlay and close the LUKS mapper before the
++        # stock artix_shutdown hook tears down device-mapper/loop devices.
++        if [[ -f "${PRIVACY_DIR}/artix_shutdown" ]]; then
++            install -Dm755 "${PRIVACY_DIR}/artix_shutdown" \
++                "$mnt/etc/initcpio/artix_shutdown"
++        fi
++    fi
++
+     if [[ -v key_export ]]; then
+         exec {ARTIX_GNUPG_FD}<"${key_export}"
+         export ARTIX_GNUPG_FD

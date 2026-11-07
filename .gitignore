@@ -1,0 +1,12 @@
+# Build output (large, regenerated)
+/iso/
+*.iso
+*.iso.sha256
+
+# Upstream reference clone and pre-hardening backup (not part of this repo)
+/iso-profiles.git/
+/iso-profiles.bak/
+
+# Python test harness bytecode
+__pycache__/
+*.pyc
