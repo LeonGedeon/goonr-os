@@ -67,7 +67,7 @@ These are deliberate changes made before writing the image to a physical stick:
 | `artix_shutdown` | Shutdown helper that unmounts cowspace and closes the LUKS mapper |
 | `vconsole.conf` | Initramfs/runtime keymap (`sk-qwertz`) |
 | `artools-lib.patch` | The only artools change; applied to a temporary copy at build time |
-| `build-privacy.sh` | Incremental ISO rebuild (bootfs only) + verification |
+| `build-privacy.sh` | Incremental ISO rebuild (bootfs; rootfs/livefs on profile change) + verification |
 | `flash-usb.sh` | Writes the ISO, appends partition 3, creates LUKS2 + ext4 |
 | `tests/` | Flash and QEMU test harness |
 
@@ -81,13 +81,25 @@ SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A \
   /home/leongedeon/artools-workspace/privacy/build-privacy.sh
 ```
 
-Only `bootfs.lock` is removed; `rootfs` and `livefs` are reused. If the
-profile package lists changed, force a rootfs/livefs rebuild first:
+`bootfs` (initramfs) is always rebuilt. `rootfs` and `livefs` are reused only
+when the profile inputs are unchanged: the script hashes `iso-profiles/xfce`
+and `iso-profiles/common` into
+`/var/lib/artools/buildiso/xfce/artix/privacy-profile.sha256` and removes
+`rootfs`/`livefs` when the hash differs (or when no state file exists). This
+makes package/profile edits take effect without a manual clean. Set
+`FORCE_FULL=1` to force a full rebuild explicitly:
 
 ```bash
-rm -rf /var/lib/artools/buildiso/xfce/artix/{rootfs,livefs} \
-       /var/lib/artools/buildiso/xfce/artix/{rootfs,livefs}.lock
+FORCE_FULL=1 SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A \
+  /home/leongedeon/artools-workspace/privacy/build-privacy.sh
 ```
+
+## Version control
+
+`/home/leongedeon/artools-workspace` is a git repository. Tracked:
+`privacy/`, `iso-profiles/`, `rebuild-xfce-no-calamares.sh`. Ignored: `iso/`,
+`iso-profiles.git/` (upstream reference clone), `iso-profiles.bak/`,
+`__pycache__/`.
 
 ## Flash a USB stick
 
