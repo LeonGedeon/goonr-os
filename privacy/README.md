@@ -238,8 +238,24 @@ SHA-256 `e4622f9d4150c25e76102e4f86d403e2e34bbb563912b31da55d779820d4190f`.
   `Ctrl+Alt+F2` shows a text VT (3 colours) and `Ctrl+Alt+F7` returns to the
   graphical session, which proves an X server owns VT7.
 
-**Still to verify on the real stick:** LUKS prompt/keymap, persistence marker,
-  and the package trims must be boot-tested after flashing.
+### Stick test (2026-11-08, ISO rebuilt 22:52 from commit e37e4a2)
+
+Flashed with `flash-usb.sh`, booted in QEMU as a raw disk, unlocked, wrote
+`/root/shutdown-marker`, normal XFCE poweroff, then checked from the host:
+
+- Hook engaged: `persistent_artix/` with `iso_label` = `ARTIX_202611`;
+  `Last mounted on: /run/artix/cowspace`.
+- Marker `ok` present after poweroff and one rw mount (journal replay).
+- Poweroff is **not** a clean unmount: `needs_recovery` and `orphan_present`
+  were still set, and the unreplayed fs looked empty (12 files) until the
+  journal was replayed. After replay `e2fsck -fn` is clean (205 files).
+  Boot-time mount replays the journal, so no data is lost, but never mount p3
+  with `noload`. ISO SHA-256 (22:52 build):
+  `d555448b5abef995fcabc94e4cb9ca55e8949c56a23d860ca6794decab2c7b16`; the 21:46
+  hash above belongs to the previous build.
+
+**Still to verify on real hardware:** LUKS prompt/keymap with a passphrase that
+  contains y/z, and the package trims on the physical machine.
 
 Harness: `privacy/tests/test-flash.sh`, `privacy/tests/qemu-test.py`,
 `privacy/tests/qemu-boot-check.py`, `privacy/tests/qemu-plain-test.py`.

@@ -64,7 +64,11 @@ normal shutdown path. On the real stick:
 4. Confirm the machine powers off without dropping to an emergency/root shell.
 5. Boot again, unlock, and confirm the marker is still present.
 
-The shutdown helper (`privacy/artix_shutdown`) unmounts
-`/run/artix/cowspace` and closes the recorded LUKS mapper before
-`dmsetup remove_all`. If a real shutdown leaves the mapper busy or the marker
-missing, capture the console log and adjust the order in that script.
+Status (2026-11-07 QEMU desktop poweroff): the hook engaged and the marker
+survived, but ext4 on p3 still showed `needs_recovery` and `orphan_present`
+afterwards (journal replay needed on the next mount). `privacy/artix_shutdown`
+is not installed in the initramfs (see `../README.md`), so dinit's
+`/usr/lib/dinit/shutdown-hook` is the only teardown path. After the shutdown,
+run `dumpe2fs -h` on the unlocked p3, then mount it rw once, unmount it and
+run `e2fsck -fn`; it must come back clean. If a real shutdown leaves the
+mapper busy or the marker missing, capture the console log.
