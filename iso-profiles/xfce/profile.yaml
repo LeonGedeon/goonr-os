@@ -26,11 +26,15 @@ rootfs:
     - connman-gtk
     - epiphany
     - gnome-keyring
+    - i2pd
     - leafpad
+    - nftables
     - lightdm-gtk-greeter
     - pavucontrol
+    - tor
     - xfce4
     - xfce4-goodies
+    - zenity
   packages-init:
     # This image is dinit-only; the openrc/runit/s6 blocks were unused and
     # have been removed.
@@ -42,6 +46,8 @@ rootfs:
       - lightdm-dinit
       - metalog-dinit
       - connman-dinit
+      - i2pd-dinit
+      - tor-dinit
 livefs:
   packages:
     - amd-ucode

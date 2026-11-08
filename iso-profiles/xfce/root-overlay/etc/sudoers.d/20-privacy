@@ -1,0 +1,5 @@
+# The desktop "Privacy network" app runs privacy-mode as the logged-in user.
+# Passwordless sudo is limited to this root-owned script.  The live image
+# already grants wheel NOPASSWD; this drop-in keeps the GUI working after the
+# live user sets a password.
+%wheel ALL=(root) NOPASSWD: /usr/local/bin/privacy-mode

@@ -1,0 +1,202 @@
+#!/bin/sh
+# privacy-mode - apply the Tor / I2P networking mode of the privacy live distro
+#
+#   privacy-mode apply            apply /etc/privacy/privacy.conf (run at boot)
+#   privacy-mode set KEY VALUE    change one setting, then apply
+#   privacy-mode get KEY          print the effective value of a setting
+#   privacy-mode status           show mode, firewall and service state
+#   privacy-mode flush            remove the firewall rules (services untouched)
+#
+# Settings (see /etc/privacy/privacy.conf):
+#   TOR_MODE                    browsers | system | off
+#   I2P                         on | off
+#   I2P_DIRECT_IN_SYSTEM_MODE   yes | no
+
+CONF=/etc/privacy/privacy.conf
+TOR_USER=tor
+I2P_USER=i2pd
+TOR_SVC=tor
+I2P_SVC=i2pd
+
+# defaults, overridden by the config file
+TOR_MODE=browsers
+I2P=on
+I2P_DIRECT_IN_SYSTEM_MODE=no
+
+valid() { # valid KEY VALUE
+  case "$1:$2" in
+    TOR_MODE:browsers|TOR_MODE:system|TOR_MODE:off) return 0 ;;
+    I2P:on|I2P:off) return 0 ;;
+    I2P_DIRECT_IN_SYSTEM_MODE:yes|I2P_DIRECT_IN_SYSTEM_MODE:no) return 0 ;;
+  esac
+  return 1
+}
+
+load_conf() {
+  [ -r "$CONF" ] || return 0
+  while IFS='=' read -r key val || [ -n "$key" ]; do
+    key=$(printf '%s' "$key" | tr -d '[:space:]')
+    case "$key" in ''|'#'*) continue ;; esac
+    val=$(printf '%s' "$val" | sed 's/[[:space:]]*#.*$//; s/^[[:space:]]*//; s/[[:space:]]*$//')
+    if valid "$key" "$val"; then
+      case "$key" in
+        TOR_MODE) TOR_MODE=$val ;;
+        I2P) I2P=$val ;;
+        I2P_DIRECT_IN_SYSTEM_MODE) I2P_DIRECT_IN_SYSTEM_MODE=$val ;;
+      esac
+    else
+      echo "privacy-mode: ignoring invalid setting $key=$val" >&2
+    fi
+  done < "$CONF"
+}
+
+need_root() { [ "$(id -u)" -eq 0 ] || exec sudo -n "$0" "$@"; }
+
+svc_start() {
+  dinitctl start --no-wait "$1" >/dev/null 2>&1 ||
+    echo "privacy-mode: could not start service $1" >&2
+}
+svc_stop()  { dinitctl stop --no-wait "$1" >/dev/null 2>&1 || true; }
+svc_up()    { dinitctl is-started "$1" >/dev/null 2>&1; }
+
+nft_flush() { nft delete table inet privacy 2>/dev/null || true; }
+
+# Fail closed: if the real ruleset cannot be loaded, block all outgoing traffic.
+# Returns non-zero when even the panic ruleset could not be installed.
+nft_panic() {
+  nft delete table inet privacy 2>/dev/null
+  nft -f - <<EOF
+table inet privacy {
+  chain filter_out {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+  }
+}
+EOF
+}
+
+nft_system() {
+  nft delete table inet privacy 2>/dev/null
+  nat_i2p=""
+  flt_i2p=""
+  if [ "$I2P" = on ] && [ "$I2P_DIRECT_IN_SYSTEM_MODE" = yes ]; then
+    nat_i2p="meta skuid \"$I2P_USER\" return"
+    flt_i2p="meta skuid \"$I2P_USER\" accept"
+  fi
+  # Why dnat to 127.0.0.1 and not "redirect to :port":
+  # nftables' redirect rewrites the destination to an address of the egress
+  # interface (e.g. 10.0.2.15), while tor's DNSPort/TransPort listen on
+  # 127.0.0.1 only.  Redirecting to the loopback address keeps tor off the
+  # network and still lets conntrack restore the original destination, which
+  # tor needs for transparent proxying (SO_ORIGINAL_DST).
+  #
+  # connmand runs with --nodnsproxy (see /etc/dinit.d/connmand), so
+  # /etc/resolv.conf points at the DHCP nameserver and applications send DNS
+  # here directly; with its local proxy connmand could not receive the
+  # loopback-delivered reply and cached SERVFAIL.
+  nft -f - <<EOF
+table inet privacy {
+  chain nat_out {
+    type nat hook output priority -100; policy accept;
+    meta skuid "$TOR_USER" return
+    $nat_i2p
+    ip daddr 127.0.0.0/8 return
+    meta nfproto ipv4 udp dport 53 dnat ip to 127.0.0.1:5353
+    meta nfproto ipv6 udp dport 53 dnat ip6 to [::1]:5353
+    meta nfproto ipv4 meta l4proto tcp dnat ip to 127.0.0.1:9040
+  }
+  chain filter_out {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ip daddr 127.0.0.0/8 accept
+    meta skuid "$TOR_USER" accept
+    $flt_i2p
+    udp sport 68 udp dport 67 accept
+  }
+}
+EOF
+}
+
+cmd_apply() {
+  load_conf
+  case "$TOR_MODE" in
+    system)
+      if ! nft_system; then
+        if nft_panic; then
+          echo "privacy-mode: firewall setup failed, all outgoing traffic is blocked" >&2
+        else
+          echo "privacy-mode: FATAL: cannot install firewall rules; network is NOT protected" >&2
+          exit 1
+        fi
+      fi
+      svc_start "$TOR_SVC"
+      if [ "$I2P" = on ] && [ "$I2P_DIRECT_IN_SYSTEM_MODE" = yes ]; then
+        svc_start "$I2P_SVC"
+      else
+        svc_stop "$I2P_SVC"
+      fi
+      ;;
+    browsers)
+      nft_flush
+      svc_start "$TOR_SVC"
+      if [ "$I2P" = on ]; then svc_start "$I2P_SVC"; else svc_stop "$I2P_SVC"; fi
+      ;;
+    off)
+      nft_flush
+      svc_stop "$TOR_SVC"
+      svc_stop "$I2P_SVC"
+      ;;
+  esac
+  echo "privacy-mode: applied TOR_MODE=$TOR_MODE I2P=$I2P I2P_DIRECT_IN_SYSTEM_MODE=$I2P_DIRECT_IN_SYSTEM_MODE"
+}
+
+cmd_set() {
+  if [ $# -ne 2 ] || ! valid "$1" "$2"; then
+    echo "invalid setting: $*" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$CONF")"
+  touch "$CONF"
+  if grep -q "^$1=" "$CONF"; then
+    sed -i "s/^$1=.*/$1=$2/" "$CONF"
+  else
+    echo "$1=$2" >> "$CONF"
+  fi
+  cmd_apply
+}
+
+cmd_get() {
+  load_conf
+  case "$1" in
+    TOR_MODE) echo "$TOR_MODE" ;;
+    I2P) echo "$I2P" ;;
+    I2P_DIRECT_IN_SYSTEM_MODE) echo "$I2P_DIRECT_IN_SYSTEM_MODE" ;;
+    *) echo "unknown setting: $1" >&2; exit 1 ;;
+  esac
+}
+
+cmd_status() {
+  load_conf
+  echo "TOR_MODE=$TOR_MODE"
+  echo "I2P=$I2P"
+  echo "I2P_DIRECT_IN_SYSTEM_MODE=$I2P_DIRECT_IN_SYSTEM_MODE"
+  if nft list table inet privacy >/dev/null 2>&1; then
+    echo "firewall: active"
+  else
+    echo "firewall: none"
+  fi
+  if svc_up "$TOR_SVC"; then echo "tor: running"; else echo "tor: stopped"; fi
+  if svc_up "$I2P_SVC"; then echo "i2pd: running"; else echo "i2pd: stopped"; fi
+}
+
+case "$1" in
+  apply)  need_root "$@"; cmd_apply ;;
+  set)    need_root "$@"; shift; cmd_set "$@" ;;
+  flush)  need_root "$@"; nft_flush ;;
+  status) need_root "$@"; cmd_status ;;
+  get)    shift; cmd_get "$1" ;;
+  *)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac

@@ -17,6 +17,15 @@ TMP_DIR=/tmp/opencode
 EXTRACT_DIR=${TMP_DIR}/initramfs-extract
 PATCHED_LIB=${TMP_DIR}/artools-lib
 
+# Never delete a build tree that still has overlayfs/tmpfs mounts underneath it:
+# `rm -rf` would then delete the mounted data.  (Seen after an interrupted build.)
+if findmnt -rno TARGET | grep -q "^${BUILD_ROOT}"; then
+    echo "ERROR: leftover artools mounts under ${BUILD_ROOT}:" >&2
+    findmnt -rno TARGET,SOURCE | grep "^${BUILD_ROOT}" >&2
+    echo "       unmount them before rebuilding." >&2
+    exit 1
+fi
+
 # The test harness and temporary patched library live here.  Create it before
 # anything writes into it; /tmp/opencode is tmpfs and disappears on reboot.
 mkdir -p "${TMP_DIR}"
@@ -113,7 +122,7 @@ echo "==> Verifying dinit service symlinks inside the ISO"
 # "Ignoring unresolved dependency ..." and silently skips that service.
 # The livefs overlay only carries the boot.d links; the service definitions
 # usually live in the rootfs, so both trees are checked against each other.
-ISO_FILE=$(ls -1 "${ISO_DIR}"/*.iso | head -1)
+ISO_FILE=$(ls -1t "${ISO_DIR}"/*.iso | head -1)
 for img in livefs rootfs; do
     rm -rf "${TMP_DIR}/iso-${img}" "${TMP_DIR}/sq-${img}"
     mkdir -p "${TMP_DIR}/iso-${img}"

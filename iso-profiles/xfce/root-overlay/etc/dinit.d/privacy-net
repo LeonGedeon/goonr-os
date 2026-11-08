@@ -1,0 +1,11 @@
+# Applies /etc/privacy/privacy.conf at boot, before the network comes up,
+# so no traffic can leave before the firewall rules are in place.
+type = scripted
+command = /usr/local/bin/privacy-mode apply
+# Ordering only ("before"), not a hard dependency: if the firewall cannot be
+# installed, privacy-mode exits non-zero but connmand still starts, so a broken
+# privacy-net never leaves the machine offline.  The failure is logged below.
+before = connmand
+before = network.target
+logfile = /var/log/dinit/privacy-net.log
+restart = false

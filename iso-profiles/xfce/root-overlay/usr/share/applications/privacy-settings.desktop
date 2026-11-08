@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Privacy network
+Comment=Choose how Tor and I2P are used
+Exec=/usr/local/bin/privacy-settings
+Icon=preferences-system-network
+Categories=Settings;Network;

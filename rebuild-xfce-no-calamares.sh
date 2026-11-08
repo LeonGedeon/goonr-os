@@ -1,32 +1,33 @@
 #!/bin/bash
 # Rebuild the Artix xfce (dinit) live ISO.
 #
-# Current xfce profile changes:
-#   - calamares-extensions removed (no installer)
-#   - live-overlay/usr/bin/desktop-items overridden so the artix-docs PDFs
-#     and the generated README.txt are NOT placed on the live desktop
+# This used to delete buildiso/.../livefs itself and call buildiso directly.
+# Run without root that printed hundreds of "Permission denied" errors; run on
+# a tree with leftover artools mounts it could delete mounted data.  It is now
+# a thin, safe wrapper around privacy/build-privacy.sh, which is the canonical
+# builder (it hashes the profile, reuses rootfs/livefs when unchanged, always
+# rebuilds the privacy initramfs, and verifies the result).
 #
-# Reuses the existing rootfs/boot/grub caches and only forces a livefs
-# rebuild, so this is a fast incremental rebuild.
-#
-# Run as root, e.g.:
+# Run as root:
 #   sudo ./rebuild-xfce-no-calamares.sh
+# Force a full rootfs+livefs rebuild:
+#   sudo FORCE_FULL=1 ./rebuild-xfce-no-calamares.sh
 
 set -euo pipefail
 
+WORKSPACE=/home/leongedeon/artools-workspace
 BUILD_ROOT=/var/lib/artools/buildiso
-PROFILE=xfce
-INITSYS=dinit
 
-echo "==> Forcing livefs rebuild"
-rm -rf "$BUILD_ROOT/$PROFILE/artix/livefs"
-rm -f  "$BUILD_ROOT/$PROFILE/artix/livefs.lock"
+if [[ $EUID -ne 0 ]]; then
+    echo "ERROR: buildiso must run as root. Re-run with: sudo $0" >&2
+    exit 1
+fi
 
-echo "==> Disk space before build"
-df -h /
+if findmnt -rno TARGET | grep -q "^${BUILD_ROOT}"; then
+    echo "ERROR: leftover artools mounts under ${BUILD_ROOT}:" >&2
+    findmnt -rno TARGET,SOURCE | grep "^${BUILD_ROOT}" >&2
+    echo "       unmount them before rebuilding." >&2
+    exit 1
+fi
 
-echo "==> Building $PROFILE ISO (init: $INITSYS)"
-buildiso -p "$PROFILE" -i "$INITSYS" -c
-
-echo "==> Result"
-ls -lh "/home/leongedeon/artools-workspace/iso/$PROFILE/"
+exec "${WORKSPACE}/privacy/build-privacy.sh" "$@"

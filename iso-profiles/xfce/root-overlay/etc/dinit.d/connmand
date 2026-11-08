@@ -1,0 +1,17 @@
+# Overrides the connman-dinit service: no local DNS proxy.
+#
+# With the default proxy, connmand forwards application queries from its own
+# socket.  In system mode privacy-mode DNATs those queries to tor's loopback
+# DNSPort, and the reply is delivered over "lo".  connmand's upstream socket
+# never accepts that reply, so every lookup ended in SERVFAIL and was cached.
+# --nodnsproxy makes connmand write the DHCP-provided nameserver into
+# /etc/resolv.conf and applications query it directly; the firewall then DNATs
+# those queries to tor before they can leave the machine.
+type            = process
+command         = /usr/bin/connmand -n --nodnsproxy
+smooth-recovery = true
+logfile         = /var/log/dinit/connman.log
+depends-on      = dbus
+depends-on      = udevd
+depends-on      = pre-network.target
+before          = network.target

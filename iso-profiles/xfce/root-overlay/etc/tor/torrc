@@ -1,0 +1,19 @@
+# Privacy distro torrc.
+#
+# The dinit service starts tor as root, so it must drop to the "tor" user:
+# privacy-mode's nftables rules match tor's own traffic by owner (skuid tor).
+# Running tor as root would make the system-mode firewall drop tor's outbound
+# connections.
+User tor
+DataDirectory /var/lib/tor
+Log notice stdout
+
+SocksPort 127.0.0.1:9050
+TransPort 127.0.0.1:9040
+# IPv4 and IPv6 loops: system mode DNATs DNS there, and resolv.conf can list
+# an IPv6 nameserver on dual-stack networks.
+DNSPort 127.0.0.1:5353
+DNSPort [::1]:5353
+AutomapHostsOnResolve 1
+VirtualAddrNetworkIPv4 10.192.0.0/10
+ClientUseIPv6 0

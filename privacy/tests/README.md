@@ -53,6 +53,41 @@ devices or LUKS mapper. It verifies:
 
 Delete the directory afterwards (the images take ~2 × 2.5 GiB).
 
+## Privacy net (Tor/I2P + nftables) test, unprivileged
+
+```bash
+python3 privacy/tests/qemu-privacy-test.py
+```
+
+Boots the ISO with `init=/bin/sh`, writes `TOR_MODE=system` into
+`/etc/privacy/privacy.conf`, adds a serial getty on ttyS0 (agettty 115200) and
+execs dinit, so `privacy-net` applies the firewall before `connmand` — the real
+boot path. Then it logs in as `artix`/`artix` over ttyS0 and checks:
+
+- `privacy-net` applied system mode at boot and logged it;
+- the `inet privacy` table exists, tor listens only on loopback
+  (`127.0.0.1`/`[::1]` on `9040`/`9050`/`5353`, nothing on `0.0.0.0`);
+- `connmand` runs with `--nodnsproxy`, writes a `nameserver` line into
+  `/etc/resolv.conf`, and nothing listens on `:53`;
+- DNS and transparent TCP go through tor: `getent hosts torproject.org` and
+  `https://check.torproject.org/api/ip` report `"IsTor":true`;
+- leaks are blocked: IPv6 curl, ICMP to 8.8.8.8 and the LAN gateway fail;
+- `privacy-mode set TOR_MODE browsers` removes the table and allows direct
+  traffic; back to `system` re-applies it;
+- `I2P_DIRECT_IN_SYSTEM_MODE=yes` adds the i2pd skuid exception and starts
+  i2pd, `no` stops it again;
+- with `/usr/bin/nft` made non-executable, `privacy-net` fails, logs
+  `FATAL: cannot install firewall rules`, but `connmand` stays started and the
+  network still works;
+- `privacy-settings` (with a fake `zenity` on `PATH`) writes the config;
+- file modes: `privacy-mode`/`privacy-settings` 0755, config/torrc/service
+  0644, `/etc/sudoers.d/20-privacy` 0440 and valid per `visudo -c`.
+
+No root, loop devices or persistence partition needed. Kernel/initramfs are
+extracted from the newest `iso/xfce/artix-xfce-dinit-*.iso` into
+`/tmp/opencode/privacy-test/`; set `ISO=` to pick another image. The full
+serial transcript is written to `/tmp/opencode/privacy-test.log`.
+
 ## Shutdown test (still required on real hardware)
 
 The old verification only used `init=/bin/sh`, so it never exercised dinit's

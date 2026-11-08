@@ -1,0 +1,36 @@
+#!/bin/sh
+# GUI front end for privacy-mode (needs zenity)
+cur=$(privacy-mode get TOR_MODE)
+row() { [ "$cur" = "$1" ] && echo TRUE || echo FALSE; }
+
+mode=$(zenity --list --radiolist --title="Privacy network" \
+  --text="How should this system use Tor and I2P?" \
+  --column="" --column="mode" --column="Description" \
+  --hide-column=2 --print-column=2 --width=620 --height=320 \
+  "$(row browsers)" browsers "Only Tor Browser and the I2P browser use anonymity networks (default)" \
+  "$(row system)"   system   "Route ALL traffic through Tor; block anything that cannot go through Tor" \
+  "$(row off)"      off      "Do not start Tor or I2P") || exit 0
+
+[ -n "$mode" ] || exit 0
+
+if [ "$mode" = system ]; then
+  zenity --question --title="System-wide Tor" --width=460 \
+    --text="All connections will be forced through Tor and everything else is blocked (UDP, IPv6, LAN).\n\nThis is not as strong as Tails: browsers other than Tor Browser are still fingerprintable.\n\nUse it only after you are connected to Wi-Fi and past any login page. Continue?" || exit 0
+fi
+
+privacy-mode set TOR_MODE "$mode"
+
+i2p=$(privacy-mode get I2P)
+direct=$(privacy-mode get I2P_DIRECT_IN_SYSTEM_MODE)
+[ "$i2p" = on ] && i2pv=TRUE || i2pv=FALSE
+[ "$direct" = yes ] && dv=TRUE || dv=FALSE
+
+opts=$(zenity --list --checklist --title="I2P" --separator=" " \
+  --column="" --column="opt" --column="Option" --hide-column=2 --print-column=2 --width=620 --height=260 \
+  "$i2pv" I2P "Run the I2P router (i2pd)" \
+  "$dv" DIRECT "In system mode, let I2P bypass Tor (not anonymised by Tor)") || exit 0
+
+case " $opts " in *" I2P "*) privacy-mode set I2P on ;; *) privacy-mode set I2P off ;; esac
+case " $opts " in *" DIRECT "*) privacy-mode set I2P_DIRECT_IN_SYSTEM_MODE yes ;; *) privacy-mode set I2P_DIRECT_IN_SYSTEM_MODE no ;; esac
+
+zenity --info --title="Privacy network" --text="$(privacy-mode status)" --width=360

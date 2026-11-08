@@ -178,10 +178,68 @@ uses the same file for the running console.
   (`passwd`) and disable LightDM autologin
   (`/etc/lightdm/lightdm.conf`, remove `autologin-user=artix`); both changes
   persist in the encrypted overlay.
-- Tor/i2pd are **not** installed in this image. The network manager is connman.
-  If Tor is added later, do not let connman's DHCP DNS leak outside Tor: run
-  Tor's DNSPort and point `/etc/resolv.conf` at it (or use a Tor-only network
-  namespace). Decide the DNS path before enabling Tor/i2pd.
+- The live user can run `privacy-mode` without a password through
+  `/etc/sudoers.d/20-privacy` (`%wheel` NOPASSWD for that one binary only), so
+  the GUI keeps working after the live user sets a password. The file is
+  `0440 root:root`, as sudoers requires.
+
+## Privacy net (Tor / I2P)
+
+Tor (`tor-dinit`), i2pd (`i2pd-dinit`), nftables and zenity are installed. The
+network manager is still connman; tor/i2pd are started by dinit.
+
+| Path | Purpose |
+|---|---|
+| `/etc/privacy/privacy.conf` | `TOR_MODE=browsers\|system\|off`, `I2P=on\|off`, `I2P_DIRECT_IN_SYSTEM_MODE=yes\|no` |
+| `/usr/local/bin/privacy-mode` | apply / set / get / status / flush |
+| `/usr/local/bin/privacy-settings` | zenity front end for the same settings |
+| `/etc/dinit.d/privacy-net` | applies the config at boot, `before = connmand`, `before = network.target`, `logfile = /var/log/dinit/privacy-net.log` |
+| `/etc/dinit.d/connmand` | overrides `connman-dinit`: runs `/usr/bin/connmand -n --nodnsproxy` (see DNS below) |
+| `/etc/connman/main.conf` | `EnableOnlineCheck=false`, `ResolvConf=/etc/resolv.conf` |
+| `/etc/tor/torrc` | tor runs as `User tor` with `DataDirectory /var/lib/tor`, `SocksPort 127.0.0.1:9050`, `TransPort 127.0.0.1:9040`, `DNSPort 127.0.0.1:5353` and `DNSPort [::1]:5353` |
+
+Modes:
+
+- `browsers` (default): no firewall rules; tor and i2pd are available for the
+  bundled browsers (`9050` for Tor, i2pd's HTTP proxy).
+- `system`: an `inet privacy` nftables table redirects all IPv4 TCP to tor's
+  TransPort and all (IPv4 and IPv6) DNS to tor's DNSPort, and the output hook
+  has `policy drop`. Only loopback, `skuid tor` (43), DHCP (68→67) and, when
+  `I2P_DIRECT_IN_SYSTEM_MODE=yes`, `skuid i2pd` are allowed. Everything else —
+  IPv6, ICMP, UDP, the LAN — is dropped, so a broken tor cannot leak: traffic
+  fails instead of going out directly.
+- `off`: services stopped, firewall removed.
+
+connmand runs with `--nodnsproxy`, so `/etc/resolv.conf` contains the
+DHCP-provided nameserver(s) and every application sends DNS queries itself. In
+system mode those queries are DNAT'd to tor's loopback DNSPort before they can
+leave the machine, so they are still forced through tor. IPv6 nameservers are
+covered by the `[::1]:5353` DNSPort.
+
+Details that are easy to get wrong:
+
+- nftables' `redirect to :port` rewrites the destination to an address of the
+  **egress interface**, not to loopback, while tor listens on `127.0.0.1` /
+  `[::1]` only. The rules therefore use `dnat ip to 127.0.0.1:9040` /
+  `:5353` (and `dnat ip6 to [::1]:5353`), which keeps tor off the network and
+  still gives it the original destination via conntrack
+  (`SO_ORIGINAL_DST`).
+- connmand's own DNS proxy had to be disabled: it forwards application
+  queries from its own upstream socket, and the DNAT'd reply arrives over
+  `lo`, which that socket does not accept. Every lookup then failed with
+  SERVFAIL and was cached, even after tor had bootstrapped. With
+  `--nodnsproxy` the application talks to the DHCP nameserver directly, the
+  firewall DNATs it to tor, and the reply is delivered to the application's
+  own (unbound) socket.
+- If the ruleset cannot be loaded, `privacy-mode` installs a panic ruleset
+  (drop all output except loopback) and exits non-zero. `privacy-net` uses
+  ordering-only `before = connmand`, so a failed firewall does **not** keep
+  connmand from starting: the machine stays reachable, the failure is logged,
+  and `privacy-mode status` shows `firewall: none`.
+
+System mode is not a Tails replacement: UDP is simply dropped (no
+UDP-over-Tor), LAN access is gone, and non-Tor browsers are still
+fingerprintable.
 
 ## Verified
 
@@ -253,6 +311,40 @@ Flashed with `flash-usb.sh`, booted in QEMU as a raw disk, unlocked, wrote
   with `noload`. ISO SHA-256 (22:52 build):
   `d555448b5abef995fcabc94e4cb9ca55e8949c56a23d860ca6794decab2c7b16`; the 21:46
   hash above belongs to the previous build.
+
+### Privacy net system mode (2026-11-09 00:36)
+
+ISO `artix-xfce-dinit-20261109-x86_64.iso`, SHA-256
+`45b3c7a52af0736d41d3f26036bb23fe5bcae426ba144efd88eb76dd6bd6e2d8`.
+`python3 privacy/tests/qemu-privacy-test.py` boots it with `TOR_MODE=system`
+from the first second and passes end to end:
+
+- `connmand` runs as `/usr/bin/connmand -n --nodnsproxy`; `/etc/resolv.conf`
+  is written by it (`nameserver 10.0.2.3` in QEMU) and nothing listens on
+  `:53`.
+- tor listens only on loopback, including both `127.0.0.1:5353` and
+  `[::1]:5353`; no listener is bound to `0.0.0.0`.
+- `getent hosts torproject.org` works and
+  `https://check.torproject.org/api/ip` returns `"IsTor":true`;
+  `curl http://ifconfig.me/ip` returns the exit IP as well, so transparent TCP
+  is proxied.
+- `browsers` mode removes the table and returns the host address; going back
+  to `system` re-applies it. `I2P_DIRECT_IN_SYSTEM_MODE` adds/removes the
+  i2pd skuid and starts/stops i2pd.
+- With `/usr/bin/nft` non-executable, `privacy-net` logs
+  `FATAL: cannot install firewall rules`, exits 1, `connmand` keeps running
+  and `http://example.com` still returns 200 (fail-open, as designed).
+- File modes: `privacy-mode`/`privacy-settings` 0755,
+  config/torrc/`privacy-net`/`connmand`/`main.conf` 0644,
+  `/etc/sudoers.d/20-privacy` 0440 and `visudo -c` clean.
+
+The DNS fix matters: connmand's local proxy could not receive the
+loopback-delivered DNAT reply, so every lookup failed with SERVFAIL and was
+cached after boot, even though tor was bootstrapped. `--nodnsproxy` with
+`ResolvConf=/etc/resolv.conf` plus the IPv4/IPv6 DNSPort DNAT resolves it.
+The same run also covers the harness change that resends its command marker
+when the emulated UART drops it, and `build-privacy.sh` now verifies the newest
+ISO (`ls -1t`) instead of the alphabetically first one.
 
 **Still to verify on real hardware:** LUKS prompt/keymap with a passphrase that
   contains y/z, and the package trims on the physical machine.
