@@ -1,0 +1,39 @@
+#!/bin/sh
+# Launch LibreWolf with a dedicated I2P-only profile.
+#
+# Everything goes to i2pd's HTTP proxy on 127.0.0.1:4444.  The profile disables
+# the proxy bypasses and fallbacks Firefox would otherwise use, and this wrapper
+# refuses to start when i2pd is not running, so a missing proxy cannot turn into
+# clearnet browsing.
+#
+# The profile lives in the user's home because LibreWolf needs a writable
+# profile; user.js is reinstalled from the read-only template on every start.
+
+set -eu
+
+PROFILE_TEMPLATE=/usr/local/share/i2p-browser/user.js
+PROFILE_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/i2p-browser/profile
+LIBREWOLF=${LIBREWOLF:-/usr/bin/librewolf}
+PROXY_PORT=4444
+
+fail() {
+    if command -v zenity >/dev/null 2>&1; then
+        zenity --error --title="I2P Browser" --text="$1" >/dev/null 2>&1 || true
+    fi
+    echo "i2p-browser: $1" >&2
+    exit 1
+}
+
+[ -x "$LIBREWOLF" ] || fail "LibreWolf is not installed ($LIBREWOLF)."
+[ -r "$PROFILE_TEMPLATE" ] || fail "I2P profile template is missing ($PROFILE_TEMPLATE)."
+
+# The proxy is the only route this profile allows; do not start without it.
+pgrep -x i2pd >/dev/null 2>&1 ||
+    fail "the I2P router (i2pd) is not running; start I2P in Privacy network first."
+ss -ltn 2>/dev/null | grep -q "127.0.0.1:${PROXY_PORT} " ||
+    fail "nothing is listening on 127.0.0.1:${PROXY_PORT}; i2pd's HTTP proxy is not ready."
+
+mkdir -p "$PROFILE_DIR"
+install -m 0644 "$PROFILE_TEMPLATE" "$PROFILE_DIR/user.js"
+
+exec "$LIBREWOLF" --no-remote --profile "$PROFILE_DIR" "$@"

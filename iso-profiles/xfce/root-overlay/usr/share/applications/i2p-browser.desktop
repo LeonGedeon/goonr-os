@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=I2P Browser
+GenericName=I2P web browser
+Comment=LibreWolf restricted to the I2P network (127.0.0.1:4444)
+Exec=/usr/local/bin/i2p-browser %u
+Icon=librewolf
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+StartupWMClass=LibreWolf

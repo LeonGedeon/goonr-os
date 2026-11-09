@@ -88,6 +88,35 @@ extracted from the newest `iso/xfce/artix-xfce-dinit-*.iso` into
 `/tmp/opencode/privacy-test/`; set `ISO=` to pick another image. The full
 serial transcript is written to `/tmp/opencode/privacy-test.log`.
 
+## Browser launch test, unprivileged
+
+```bash
+python3 privacy/tests/qemu-browser-test.py
+```
+
+Boots the ISO with the default `TOR_MODE=browsers` / `I2P=on` config and the
+normal dinit path, then:
+
+- waits for i2pd and its `127.0.0.1:4444` HTTP proxy;
+- starts the real LibreWolf headless with `i2p-browser --headless --screenshot`,
+  proving the launcher and the I2P profile work, and checks that `user.js` was
+  reinstalled in `~/.local/share/i2p-browser/profile`;
+- checks the profile pins HTTP/HTTPS to `127.0.0.1:4444`, clears
+  `no_proxies_on`, disables direct fallback, HTTP/3, WebRTC and DNS prefetch;
+- runs `torbrowser-privacy` against a stub at the exact per-user path used by
+  `torbrowser-launcher` 0.3.9
+  (`~/.local/share/torbrowser/tbb/<arch>/tor-browser/start-tor-browser.desktop`);
+  in `system` mode it must export `TOR_SKIP_LAUNCH=1` and
+  `TOR_SOCKS_HOST/PORT=127.0.0.1/9050`;
+- removes the stub and checks the fallback to `torbrowser-launcher`;
+- switches to system mode and checks that `i2p-browser` refuses to start when
+  i2pd is stopped.
+
+The actual Tor Browser bundle is not downloaded by the test (that is
+`torbrowser-launcher`'s first-run job), so the Tor side uses a stub that records
+its arguments and environment.  LibreWolf is launched for real.  Transcript:
+`/tmp/opencode/browser-test.log`.
+
 ## Shutdown test (still required on real hardware)
 
 The old verification only used `init=/bin/sh`, so it never exercised dinit's

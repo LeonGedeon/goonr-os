@@ -1,7 +1,27 @@
 #!/bin/sh
-# Launch the bundled Tor Browser. In system mode, reuse the system tor instead of Tor-over-Tor.
-TB=/opt/tor-browser/Browser/start-tor-browser
-if [ "$(privacy-mode get TOR_MODE 2>/dev/null)" = system ]; then
-  export TOR_SKIP_LAUNCH=1 TOR_SOCKS_HOST=127.0.0.1 TOR_SOCKS_PORT=9050
+# Launch the Tor Browser installed by torbrowser-launcher.
+#
+# torbrowser-launcher 0.3.9 keeps the bundle per user (NOT in /opt):
+#   $XDG_DATA_HOME/torbrowser/tbb/<arch>/tor-browser/start-tor-browser.desktop
+# and starts that file from the bundle directory.  If the bundle is not there
+# yet, hand over to the launcher so it can download, verify and start it.
+#
+# In system mode, reuse the system tor instead of starting Tor-over-Tor.
+
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+ARCH=$(uname -m)
+TBB="$DATA/torbrowser/tbb/$ARCH/tor-browser"
+START="$TBB/start-tor-browser.desktop"
+
+if [ "$(privacy-mode get TOR_MODE 2>/dev/null || echo browsers)" = system ]; then
+  export TOR_SKIP_LAUNCH=1
+  export TOR_SOCKS_HOST=127.0.0.1
+  export TOR_SOCKS_PORT=9050
 fi
-exec "$TB" "$@"
+
+if [ -x "$START" ]; then
+  cd "$TBB" || exit 1
+  exec "$START" "$@"
+fi
+
+exec torbrowser-launcher "$@"

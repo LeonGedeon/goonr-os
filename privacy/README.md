@@ -241,6 +241,51 @@ System mode is not a Tails replacement: UDP is simply dropped (no
 UDP-over-Tor), LAN access is gone, and non-Tor browsers are still
 fingerprintable.
 
+## Browsers
+
+Both browser launchers live in the xfce root overlay.
+
+### I2P browser (LibreWolf profile)
+
+`/usr/local/bin/i2p-browser`, `/usr/local/share/i2p-browser/user.js` and
+`/usr/share/applications/i2p-browser.desktop`.
+
+- Dedicated writable profile at
+  `${XDG_DATA_HOME:-~/.local/share}/i2p-browser/profile`; `user.js` is
+  reinstalled from the read-only template on every launch, so the network
+  policy is re-applied at each start and cannot be edited away permanently.
+- HTTP, HTTPS and FTP use the proxy `127.0.0.1:4444` (i2pd's HTTP proxy).
+  `network.proxy.no_proxies_on=""` plus
+  `network.proxy.allow_hijacking_localhost=true` closes Firefox's loopback
+  bypass; `network.proxy.failover_direct=false` fails requests instead of
+  going direct when the proxy is down.
+- HTTP/3 and Alt-Svc, preconnect, DNS prefetch, DoH, WebRTC and geolocation are
+  off; permanent private browsing, no telemetry, blank start page.
+- Refuses to start unless `i2pd` is running and `127.0.0.1:4444` is listening.
+- This is deliberately **not** a separate artools profile: `build-privacy.sh`
+  hardcodes `PROFILE=xfce`, so a second profile directory would never be built.
+  The earlier `iso-profiles/i2p-browser/` stub was removed for that reason; it
+  claimed to configure the browsers but was never wired into the build.
+
+### Tor Browser
+
+`/usr/local/bin/torbrowser-privacy` starts the bundle that
+`torbrowser-launcher` 0.3.9 actually installs:
+
+```
+${XDG_DATA_HOME:-~/.local/share}/torbrowser/tbb/<arch>/tor-browser/start-tor-browser.desktop
+```
+
+It does **not** use `/opt/tor-browser` (the old path never existed). If the
+bundle is not installed, the wrapper execs `torbrowser-launcher`, which
+downloads, verifies and starts it. In `TOR_MODE=system` it exports
+`TOR_SKIP_LAUNCH=1` and `TOR_SOCKS_HOST/PORT=127.0.0.1/9050`, so Tor Browser
+reuses system tor instead of starting a second tor.
+
+`I2P_DIRECT_IN_SYSTEM_MODE` stays `no` in `/etc/privacy/privacy.conf`: in
+system mode i2pd is stopped and its traffic is dropped, so the I2P browser
+refuses to start instead of falling back to clearnet.
+
 ## Verified
 
 Earlier build (2026-11-07) on a 2.5 GiB loop image (`/tmp/opencode/testusb.img`),

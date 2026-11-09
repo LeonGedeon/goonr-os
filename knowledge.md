@@ -1,0 +1,164 @@
+# Project knowledge
+
+## What this is
+
+An Artix Linux **xfce + dinit** live ISO (built with `artools`/`buildiso`) turned
+into a USB privacy system:
+
+- full-system persistence on a LUKS2-encrypted partition (`ARTIX_PERSIST`),
+  mounted as the overlay upperdir; no passphrase → volatile RAM session;
+- Tor (`tor-dinit`) and I2P (`i2pd`) with an optional nftables "system mode"
+  that transparently forces TCP/DNS through Tor;
+- a patched Artix initramfs hook that unlocks the encrypted overlay at boot.
+
+Upstream repository: `/home/leongedeon/artools-workspace` (this repo).
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `privacy/` | Everything bespoke: initramfs hook (`initcpio/artix`, `initcpio/install-artix`), `artools-lib.patch`, build/flash scripts, `vconsole.conf`, tests |
+| `privacy/build-privacy.sh` | Canonical ISO builder (incremental; verifies the result) |
+| `privacy/flash-usb.sh` | Writes ISO to USB, appends p3, LUKS2 + ext4 |
+| `privacy/tests/` | Flash and QEMU harness (see `privacy/tests/README.md`) |
+| `iso-profiles/xfce/` | Live profile: `profile.yaml` (packages, dinit services) + `root-overlay/` (the actual privacy config/scripts) and `live-overlay/` |
+| `iso-profiles/common/`, `base/` | Shared artools profiles |
+| `iso/xfce/*.iso` | Build output, gitignored |
+| `rebuild-xfce-no-calamares.sh` | Thin root-checked wrapper around `privacy/build-privacy.sh` |
+
+Key runtime files installed from `iso-profiles/xfce/root-overlay/`:
+`/usr/local/bin/privacy-mode` (apply/set/get/status/flush),
+`/usr/local/bin/privacy-settings` (zenity UI), `/etc/privacy/privacy.conf`,
+`/etc/dinit.d/privacy-net`, `/etc/dinit.d/connmand`,
+`/etc/connman/main.conf`, `/etc/tor/torrc`, `/etc/sudoers.d/20-privacy`.
+
+The two browser launchers also come from the same overlay:
+
+- `/usr/local/bin/i2p-browser` starts LibreWolf with a writable per-user
+  profile seeded from `/usr/local/share/i2p-browser/user.js` on every launch.
+  All traffic goes to i2pd's HTTP proxy `127.0.0.1:4444`; loopback bypass,
+  direct fallback, HTTP/3, WebRTC and DNS prefetch are disabled, and the
+  launcher refuses to start unless i2pd and its `:4444` listener are up. Menu
+  entry: `/usr/share/applications/i2p-browser.desktop`.
+- `/usr/local/bin/torbrowser-privacy` starts the bundle that
+  `torbrowser-launcher` 0.3.9 installs **per user** at
+  `~/.local/share/torbrowser/tbb/x86_64/tor-browser/start-tor-browser.desktop`
+  (not `/opt/tor-browser`), and falls back to `torbrowser-launcher` when the
+  bundle is absent. In `TOR_MODE=system` it reuses system tor
+  (`TOR_SKIP_LAUNCH=1`, SOCKS `127.0.0.1:9050`) instead of Tor-over-Tor.
+- `I2P_DIRECT_IN_SYSTEM_MODE=no` is the default and must stay that way: system
+  mode stops i2pd, so the I2P browser refuses to start instead of browsing
+  clearnet through the Tor path.
+
+## Commands
+
+Build (must run as **root** on an Artix host with artools installed):
+
+```bash
+SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A privacy/build-privacy.sh
+FORCE_FULL=1 SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A privacy/build-privacy.sh
+```
+
+`bootfs` (initramfs) is always rebuilt. `rootfs`/`livefs` are reused unless the
+SHA-256 of `iso-profiles/xfce` + `iso-profiles/common` changed (state in
+`/var/lib/artools/buildiso/xfce/artix/privacy-profile.sha256`); `FORCE_FULL=1`
+forces a full rebuild.
+
+Flash a stick (wipes the whole device; prompts for the device path):
+
+```bash
+sudo privacy/flash-usb.sh /dev/sdX
+# LUKS_KEYFILE=/path/to/key for unattended runs (bytes = passphrase, no newline)
+# WIPE_HEAD_MIB=256 overrides the pre-format zeroing of p3
+```
+
+Tests (details and prerequisites in `privacy/tests/README.md`):
+
+```bash
+sudo privacy/tests/test-flash.sh                     # loop-backed flash test
+sudo privacy/tests/qemu-test.py write verify wrong skip   # PASS=testpass123
+python3 privacy/tests/qemu-plain-test.py build write verify reject  # unprivileged
+python3 privacy/tests/qemu-privacy-test.py           # unprivileged Tor/I2P test
+python3 privacy/tests/qemu-browser-test.py           # unprivileged browser launch test
+```
+
+There is no package manager, linter or unit-test suite; the scripts are bash and
+the tests are Python/bash harnesses driven by QEMU.
+
+## Persistence design (the parts that bite)
+
+- Labels: LUKS2 `ARTIX_PERSIST`, ext4 `ARTIX_PERSIST_FS`, mapper
+  `artix_persist`; overlay lives at `/run/artix/cowspace`, upperdir
+  `persistent_artix/overlayfs/upper`.
+- `cow_directory` is pinned to `persistent_artix` (not `persistent_${label}`)
+  so monthly ISO rebuilds keep data. Tradeoff: old upper layers shadow newer
+  lower files; the hook warns when the ISO label changes.
+- Wrong/empty passphrase (3 tries) or any persistent-storage mount failure →
+  tmpfs overlay, plain live boot. The hook accepts an **unencrypted** partition
+  only if it is ext4, and prints a warning.
+- Boot args: `persist=0`, `persist_label=`, `persist_device=`,
+  `persist_mapper=`, `persist_tries=`, `cow_label=`, `cow_directory=`.
+- Passphrase is never stored; losing it loses the persisted data.
+- Keymap is `sk-qwertz` (`privacy/vconsole.conf`), applied to the LUKS prompt
+  and the console. Prefer ASCII passphrases.
+
+## Tor/I2P system mode
+
+- `TOR_MODE=browsers|system|off`, `I2P=on|off`,
+  `I2P_DIRECT_IN_SYSTEM_MODE=yes|no` in `/etc/privacy/privacy.conf`;
+  `privacy-mode apply` happens at boot via `privacy-net` (`before = connmand`).
+- System mode: nftables `inet privacy` DNATs all IPv4 TCP to Tor TransPort and
+  DNS (v4+v6) to Tor DNSPort, output policy drop. Use `dnat ... to 127.0.0.1`
+  — `redirect to :port` targets the egress interface address, but Tor listens
+  on loopback only.
+- `connmand` runs `--nodnsproxy` on purpose: its DNS proxy could not receive
+  the loopback-delivered DNAT reply, causing cached SERVFAILs.
+- Failure is **fail-open for connectivity** by design: if `nft` cannot load,
+  `privacy-mode` tries a panic ruleset, logs `FATAL: cannot install firewall
+  rules`, exits 1, and `connmand` still starts. `privacy-mode status` shows
+  `firewall: none`.
+- System mode does not tunnel UDP, blocks the LAN and IPv6, and is not a Tails
+  replacement.
+
+## Known issues / gotchas
+
+- **Shutdown is not a clean unmount.** After a normal desktop poweroff, p3
+  ext4 shows `needs_recovery`/`orphan_present`; the boot-time mount replays the
+  journal and `e2fsck -fn` is clean afterwards. Never mount p3 with `noload`.
+  `/usr/lib/dinit/shutdown-hook` is the only teardown path; `privacy/artix_shutdown`
+  is not installed in the initramfs and does not run.
+- Scripts hardcode `WORKSPACE=/home/leongedeon/artools-workspace`. Moving the
+  checkout requires editing `build-privacy.sh` and `flash-usb.sh`.
+- `/tmp/opencode` is a tmpfs scratch dir (patched artools lib, extracted
+  initramfs, test images) and disappears on reboot; the scripts recreate it.
+- `privacy/artools-lib.patch` is applied to a **temporary copy** of
+  `/usr/share/artools/lib` passed via `LIBDIR`; the system library is never
+  modified. It is dry-run first, so upstream artools drift fails the build with
+  a clear error instead of a half-patched build.
+- The build verifies the initramfs contents (`hooks/artix`, `cryptsetup`,
+  `dm-crypt`, `13-dm-disk.rules`, `keymap.bin`), byte-compares `hooks/artix`,
+  and fails on dangling `/etc/dinit.d` symlinks in livefs/rootfs. Do not drop
+  those checks.
+- `flash-usb.sh` appends MBR p3 *after* the ISO. It zeroes 256 MiB of p3 before
+  `luksFormat` so a stale LUKS header from a previous, larger ISO cannot survive
+  in plaintext inside the new container.
+- dinit-only image: no openrc/runit/s6 packages, no Calamares, no gremlins or
+  chaotic-aur repositories. Keep it that way in `profile.yaml`.
+- The live user is `artix`/`artix` with passwordless sudo (stock live
+  behaviour). On a first persistent boot, `passwd` + disabling LightDM
+  autologin are the suggested hardening steps; `privacy-mode` alone is allowed
+  passwordless via `/etc/sudoers.d/20-privacy` (mode 0440, validate with
+  `visudo -c`).
+- Live session package changes require a rootfs/livefs rebuild (profile hash),
+  not just the initramfs rebuild.
+
+## Repo conventions
+
+- Shell: bash with `set -euo pipefail` for scripts; `privacy-mode` is POSIX
+  `sh` (it runs early and in minimal environments).
+- Comments in the scripts explain *why* a workaround exists (keymap, dnat,
+  zeroing, no `launch_interactive_shell`); preserve them.
+- Git tracks `privacy/`, `iso-profiles/`, `rebuild-xfce-no-calamares.sh`.
+  `iso/`, `iso-profiles.git/`, `iso-profiles.bak/`, `__pycache__/` are ignored.
+- `privacy/README.md` is the long-form design/verification log (with ISO
+  hashes); update it when behaviour or verification results change.

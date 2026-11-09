@@ -1,20 +1,34 @@
 #!/usr/bin/env python3
-"""Test normal desktop poweroff on LUKS persistence partition.
+"""Test the normal desktop poweroff on the LUKS persistence partition.
 
-Creates a loop image, flashes the ISO with persistence (LUKS), boots it in QEMU
-with the normal kernel cmdline (no init=/bin/sh), logs in, creates a marker,
-does a clean desktop shutdown, then reopens the persistence partition and checks:
-- ext4 needs_recovery flag
-- orphan_present flag
-- marker file survives
+Builds a 3 GiB image from the ISO, appends and formats p3 (LUKS2
+ARTIX_PERSIST + ext4), boots it as a disk with the real initramfs, enters the
+persistence passphrase, then switches to the normal dinit boot path (serial
+getty added at runtime, as in qemu-privacy-test.py -- the shipped image has no
+ttyS0 getty).  After logging in it writes a marker, syncs and requests a clean
+shutdown with ``dinitctl shutdown``.
 
-This exercises dinit's normal shutdown path (privacy-net, connmand, lightdm, etc.)
-and the kernel/dinit shutdown-hook that should unmount the overlay and close the
-LUKS mapper cleanly.
+Then the image is checked on the host: p3 is opened again and we report
+
+  * ``needs_recovery`` / ``orphan_present`` from dumpe2fs,
+  * whether the marker survived,
+  * a read-only e2fsck after the journal replay.
+
+A clean poweroff must leave the ext4 clean (no needs_recovery, no orphan) and
+keep the marker.  A dirty result means the overlay's ext4 upper layer was still
+mounted when dinit powered the machine off.
+
+Needs root (loop devices, LUKS mapper).  Test passphrase: testpass123
+(override with PASS=).  Set KEEP=1 to reuse an existing image.
+
+Usage:
+    sudo python3 privacy/tests/qemu-shutdown-test.py [ISO=/path/to.iso]
 """
+
 import glob
 import os
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,22 +39,40 @@ WORKSPACE = os.path.dirname(os.path.dirname(HERE))
 BASE = os.environ.get("BASE", "/var/tmp/opencode")
 DATA = os.path.join(BASE, "shutdown-test")
 ISO = os.environ.get("ISO")
+PASS = os.environ.get("PASS", "testpass123")
 KEY_FILE = os.path.join(BASE, "shutdown-test.key")
-PASS = "testpass123"
+LOG = os.path.join(BASE, "shutdown-test.log")
+IMG = os.path.join(DATA, "shutdown-test.img")
+MARKER = "/root/shutdown-marker"
+MAPPER = "artix_persist_check"
+IMAGE_SIZE_GIB = 3
+
+
+def fail(msg):
+    print(f"ERROR: {msg}", file=sys.stderr)
+    sys.exit(2)
 
 
 def find_iso():
     if ISO:
         return ISO
-    found = sorted(glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
-                                           "artix-xfce-dinit-*.iso")))
+    found = glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
+                                   "artix-xfce-dinit-*.iso"))
     if not found:
-        raise SystemExit("no ISO found under iso/xfce/; set ISO=...")
-    return found[-1]
+        fail("no ISO found under iso/xfce/; set ISO=...")
+    return max(found, key=os.path.getmtime)
 
 
 def iso_label(iso):
-    return os.environ.get("ISO_LABEL", "ARTIX_202611")
+    if os.environ.get("ISO_LABEL"):
+        return os.environ["ISO_LABEL"]
+    out = subprocess.check_output(
+        ["xorriso", "-indev", iso, "-pvd_info"], text=True,
+        stderr=subprocess.DEVNULL)
+    for line in out.splitlines():
+        if line.startswith("Volume Id"):
+            return line.split(":", 1)[1].strip()
+    fail(f"cannot read the volume label of {iso}")
 
 
 def prepare_boot_files(iso):
@@ -51,7 +83,7 @@ def prepare_boot_files(iso):
             and os.path.getmtime(initrd) >= os.path.getmtime(iso)):
         return kernel, initrd
     out = os.path.join(DATA, "isoboot")
-    subprocess.check_call(["rm", "-rf", out])
+    shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     for member in ("vmlinuz-x86_64", "intel-ucode.img", "amd-ucode.img",
                    "initramfs-x86_64.img"):
@@ -59,126 +91,105 @@ def prepare_boot_files(iso):
             "xorriso", "-osirrox", "on", "-indev", iso,
             "-extract", "/boot/" + member, os.path.join(out, member),
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open(kernel, "wb") as dst:
-        with open(os.path.join(out, "vmlinuz-x86_64"), "rb") as src:
-            dst.write(src.read())
+    shutil.copyfile(os.path.join(out, "vmlinuz-x86_64"), kernel)
     with open(initrd, "wb") as dst:
         for member in ("intel-ucode.img", "amd-ucode.img",
                        "initramfs-x86_64.img"):
             with open(os.path.join(out, member), "rb") as src:
-                dst.write(src.read())
+                shutil.copyfileobj(src, dst)
     return kernel, initrd
 
 
+def run(*cmd, **kw):
+    print("+", " ".join(cmd))
+    return subprocess.check_call(cmd, **kw)
+
+
 def create_flash_image(iso):
-    """Create a 3 GiB image, dd the ISO, append p3 LUKS+ext4."""
+    """Create the ISO image + appended LUKS p3 (recreated unless KEEP=1)."""
     os.makedirs(DATA, exist_ok=True)
-    img = os.path.join(DATA, "shutdown-test.img")
-    if os.path.exists(img):
-        return img
+    if os.path.exists(IMG):
+        if os.environ.get("KEEP") == "1":
+            print(f"Reusing existing image {IMG}")
+            return
+        os.unlink(IMG)
 
-    # Write key file (no newline)
     with open(KEY_FILE, "wb") as f:
-        f.write(PASS.encode())
+        f.write(PASS.encode())          # no trailing newline
 
-    # Create 3 GiB image
-    subprocess.check_call(["truncate", "-s", "3G", img])
+    print(f"Creating {IMAGE_SIZE_GIB} GiB image with the ISO...")
+    with open(IMG, "wb") as f:
+        f.truncate(IMAGE_SIZE_GIB * 1024 ** 3)
 
-    # Loop device
     loop = subprocess.check_output(
-        ["losetup", "-fP", "--show", img], text=True).strip()
-    print(f"Loop device: {loop}")
+        ["losetup", "-fP", "--show", IMG], text=True).strip()
+    try:
+        run("dd", f"if={iso}", f"of={loop}", "bs=4M", "conv=fsync",
+            "status=none")
+        run("partprobe", loop)
+        time.sleep(1)
 
-    # Flash ISO
-    print("Writing ISO...")
-    subprocess.check_call(["dd", f"if={iso}", f"of={loop}", "bs=4M",
-                           "conv=fsync", "status=progress"])
+        iso_bytes = os.path.getsize(iso)
+        start = ((iso_bytes + 1048575) // 1048576) * 2048
+        print(f"Appending p3 at sector {start}")
+        run("sfdisk", "--append", "--force", loop,
+            input=f"start={start}, type=83\n", text=True)
+        run("partprobe", loop)
+        time.sleep(1)
 
-    # Re-read partition table
-    subprocess.check_call(["partprobe", loop])
-    time.sleep(1)
+        part = f"{loop}p3"
+        for _ in range(20):
+            if os.path.exists(part):
+                break
+            time.sleep(0.5)
+        else:
+            fail(f"{part} did not appear")
 
-    # Find start sector for p3 (after ISO)
-    iso_bytes = os.path.getsize(iso)
-    start = ((iso_bytes + 1048575) // 1048576) * 2048
-
-    # Append p3
-    print(f"Appending persistence partition at sector {start}")
-    subprocess.check_call(["sfdisk", "--append", "--force", loop],
-                          input=f"start={start}, type=83\n", text=True)
-    subprocess.check_call(["partprobe", loop])
-    time.sleep(1)
-
-    part = f"{loop}p3"
-    for _ in range(10):
-        if os.path.exists(part):
-            break
-        time.sleep(0.5)
-    else:
-        raise RuntimeError(f"Partition {part} did not appear")
-
-    # Clear first 256 MiB
-    subprocess.check_call(["dd", "if=/dev/zero", f"of={part}",
-                           "bs=1M", "count=256", "conv=fsync", "status=none"])
-
-    # LUKS format
-    print("Creating LUKS2 container...")
-    subprocess.check_call([
-        "cryptsetup", "luksFormat", "--type", "luks2",
-        "--label", "ARTIX_PERSIST",
-        "--cipher", "aes-xts-plain64", "--key-size", "512",
-        "--hash", "sha512", "--pbkdf", "argon2id",
-        "--pbkdf-memory", "262144", "--iter-time", "2000",
-        "--key-file", KEY_FILE, part
-    ])
-
-    # Open and format ext4
-    print("Formatting ext4...")
-    subprocess.check_call(["cryptsetup", "open", "--key-file", KEY_FILE,
-                           part, "artix_persist"])
-    subprocess.check_call(["mkfs.ext4", "-L", "ARTIX_PERSIST_FS", "-m", "1",
-                           "-E", "lazy_itable_init=0,lazy_journal_init=0",
-                           "/dev/mapper/artix_persist"])
-    subprocess.check_call(["cryptsetup", "close", "artix_persist"])
-
-    # Close loop
-    subprocess.check_call(["losetup", "-d", loop])
-
-    print(f"Flash image ready: {img}")
-    return img
+        # A stale LUKS header from an earlier, larger ISO can otherwise survive
+        # in the plaintext tail of p3 (same precaution as flash-usb.sh).
+        run("dd", "if=/dev/zero", f"of={part}", "bs=1M", "count=256",
+            "conv=fsync", "status=none")
+        print("Formatting LUKS2 container...")
+        run("cryptsetup", "luksFormat", "--type", "luks2",
+            "--label", "ARTIX_PERSIST",
+            "--cipher", "aes-xts-plain64", "--key-size", "512",
+            "--hash", "sha512", "--pbkdf", "argon2id",
+            "--pbkdf-memory", "262144", "--iter-time", "2000",
+            "--key-file", KEY_FILE, part)
+        run("cryptsetup", "open", "--key-file", KEY_FILE, part,
+            "artix_persist_setup")
+        try:
+            run("mkfs.ext4", "-L", "ARTIX_PERSIST_FS", "-m", "1",
+                "-E", "lazy_itable_init=0,lazy_journal_init=0",
+                "/dev/mapper/artix_persist_setup")
+        finally:
+            run("cryptsetup", "close", "artix_persist_setup")
+    finally:
+        subprocess.call(["losetup", "-d", loop])
 
 
 class VM:
-    def __init__(self, kernel, initrd, img, label):
-        self.img = img
-        self.loop = subprocess.check_output(
-            ["losetup", "-fP", "--show", img], text=True).strip()
-        print(f"Test loop device: {self.loop}")
-
-        # The persistence partition is p3 on the loop device
-        self.part = f"{self.loop}p3"
-
-        # QEMU command
+    def __init__(self, kernel, initrd, label):
+        cmdline = (f"label={label} overlay=livefs console=ttyS0,115200 "
+                   f"loglevel=7 init=/bin/sh")
         self.qemu = [
-            "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "3072",
-            "-smp", "2", "-display", "none", "-vga", "std",
+            "qemu-system-x86_64", "-enable-kvm", "-cpu", "host",
+            "-m", "3072", "-smp", "2", "-display", "none", "-vga", "std",
             "-monitor", "none", "-serial", "stdio", "-no-reboot",
-            "-kernel", kernel, "-initrd", initrd,
-            "-append", f"label={label} overlay=livefs console=ttyS0,115200",
-            "-drive", f"file={self.loop},format=raw,if=virtio",
-            "-boot", "c",
-            "-nic", "user,model=virtio-net-pci",
+            "-kernel", kernel, "-initrd", initrd, "-append", cmdline,
+            "-drive", f"file={IMG},format=raw,if=virtio",
+            "-boot", "c", "-nic", "user,model=virtio-net-pci",
         ]
-
+        print("+", " ".join(self.qemu))
         self.p = subprocess.Popen(self.qemu, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, bufsize=0)
         self.buf = b""
         self.pos = 0
-        self.log = open(os.path.join(BASE, "shutdown-test.log"), "wb")
+        self.log = open(LOG, "wb")
         self.n = 0
 
-    def _pump(self, t=0.3):
+    def pump(self, t=0.3):
         r, _, _ = select.select([self.p.stdout], [], [], t)
         if not r:
             return False
@@ -200,34 +211,20 @@ class VM:
             if idx >= 0:
                 self.pos = idx + len(n)
                 return
-            if not self._pump():
-                if self.p.poll() is not None:
-                    break
-        raise RuntimeError("timeout waiting for %r (tail %r)"
-                           % (needle, self.buf[-400:]))
-
-    def read_line(self, timeout=10):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            idx = self.buf.find(b"\n", self.pos)
-            if idx >= 0:
-                out = self.buf[self.pos:idx]
-                self.pos = idx + 1
-                return out.decode(errors="replace").strip()
-            if not self._pump():
-                if self.p.poll() is not None:
-                    break
-        return ""
+            if not self.pump() and self.p.poll() is not None:
+                break
+        raise RuntimeError("timeout waiting for %r (tail: %r)"
+                           % (needle, self.buf[-500:]))
 
     def send(self, text):
         self.p.stdin.write(text.encode())
         self.p.stdin.flush()
 
-    def line(self, text, settle=0.3):
+    def line(self, text, settle=0.4):
         self.send(text + "\n")
         time.sleep(settle)
 
-    def sh(self, cmd, timeout=180, settle=0.5):
+    def sh(self, cmd, timeout=180, settle=0.6):
         self.n += 1
         tag = "Q%04d" % self.n
         self.log.write(("\n#### %s\n" % cmd).encode())
@@ -241,144 +238,182 @@ class VM:
             window = max(1.0, min(20.0, deadline - time.time()))
             try:
                 self.wait(tag + " rc=", timeout=window)
-                return self.read_line()
+                return self.readline()
             except RuntimeError:
                 if time.time() >= deadline or self.p.poll() is not None:
                     raise
                 self.send(tagline)
+
+    def readline(self, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            idx = self.buf.find(b"\n", self.pos)
+            if idx >= 0:
+                out = self.buf[self.pos:idx]
+                self.pos = idx + 1
+                return out.decode(errors="replace").strip()
+            if not self.pump() and self.p.poll() is not None:
+                break
+        return ""
 
     def login(self, user="artix", password="artix"):
         self.wait("login:", timeout=300)
         self.line(user, 1.0)
         self.wait("Password:", timeout=60)
         self.line(password, 1.5)
-        time.sleep(3)
+        time.sleep(2)
         self.send("export PS1='READY> '\n")
         self.wait("READY> ", timeout=60)
-        self.send("stty -echo\n")
-        time.sleep(0.5)
-        self.wait("READY> ", timeout=30)
 
     def close(self):
-        try:
-            self.p.terminate()
-            self.p.wait(timeout=15)
-        except Exception:
+        if self.p.poll() is None:
             try:
-                self.p.kill()
+                self.p.terminate()
+                self.p.wait(timeout=15)
             except Exception:
-                pass
+                self.p.kill()
         self.log.close()
-        # Clean up loop device
-        try:
-            subprocess.check_call(["losetup", "-d", self.loop])
-        except Exception:
-            pass
 
 
-def check_persistence_partition(part, key_file):
-    """Open LUKS, check ext4 flags, verify marker, close."""
-    print(f"\n=== Checking persistence partition {part} ===")
-    subprocess.check_call(["cryptsetup", "open", "--key-file", key_file,
-                           part, "artix_persist_check"])
+def boot_and_shutdown(kernel, initrd, label):
+    vm = VM(kernel, initrd, label)
     try:
-        # Check ext4 flags
-        print("Running dumpe2fs -h...")
-        out = subprocess.check_output(
-            ["dumpe2fs", "-h", "/dev/mapper/artix_persist_check"],
-            text=True, stderr=subprocess.STDOUT)
-        print(out)
+        print("\n===== initramfs: unlock persistence =====")
+        vm.wait("Passphrase (1/3):", timeout=300)
+        vm.send(PASS + "\n")
+        vm.wait("Encrypted persistent storage unlocked.", timeout=120)
+        vm.wait("Persistent overlay root:", timeout=120)
+        time.sleep(3)
 
-        needs_recovery = "needs_recovery" in out
-        orphan_present = "orphan_present" in out
-        print(f"needs_recovery: {needs_recovery}")
-        print(f"orphan_present: {orphan_present}")
+        print("\n===== pre-dinit: serial getty =====")
+        # The image only ships getty@tty1..6; the privacy test does the same.
+        vm.sh("mount -t proc proc /proc 2>/dev/null; "
+              "cp /etc/dinit.d/getty@tty1 /etc/dinit.d/getty@ttyS0; "
+              "sed -i 's/tty1/ttyS0/g' /etc/dinit.d/getty@ttyS0")
+        vm.sh("printf 'GETTY_BAUD=115200\\n' "
+              "> /etc/dinit.d/config/agetty-ttyS0.conf")
+        vm.sh("printf '#!/bin/sh\\nACTIVE_CONSOLES=\"/dev/tty[1-6] /dev/ttyS0\"\\n' "
+              "> /etc/dinit.d/config/console.conf")
+        vm.line("exec /sbin/dinit", 1.0)
 
-        # Mount and check marker
-        subprocess.check_call(["mount", "/dev/mapper/artix_persist_check",
-                               "/mnt"])
-        try:
-            marker_path = "/mnt/persistent_artix/overlayfs/upper/root/shutdown-marker"
-            if os.path.exists(marker_path):
-                with open(marker_path) as f:
-                    content = f.read().strip()
-                print(f"Marker found: {content}")
-                marker_ok = True
-            else:
-                print("ERROR: Marker file NOT found!")
-                # List what's there
-                subprocess.check_call(["find", "/mnt/persistent_artix", "-type", "f"])
-                marker_ok = False
-        finally:
-            subprocess.check_call(["umount", "/mnt"])
+        print("\n===== normal dinit boot: login =====")
+        vm.login()
+
+        print("\n===== marker, then clean shutdown =====")
+        vm.sh("grep -E ' /run/artix/cowspace | / ' /proc/mounts", settle=1.0)
+        vm.sh(f"echo shutdown-test-$(date) | sudo tee {MARKER}; sync", settle=1.5)
+        vm.sh(f"sudo cat {MARKER}")
+        vm.log.write(b"\n#### sync; sudo dinitctl shutdown\n")
+        vm.log.flush()
+        vm.send("sync; sudo dinitctl shutdown\n")
+
+        deadline = time.time() + 240
+        while time.time() < deadline:
+            if vm.p.poll() is not None:
+                print(f"\nQEMU exited with code {vm.p.returncode}")
+                # `return` alone would hand back None and make main() report
+                # FAILED even after a clean poweroff.
+                return True
+            time.sleep(1)
+        print("ERROR: QEMU did not power off within 240s")
+        return False
     finally:
-        subprocess.check_call(["cryptsetup", "close", "artix_persist_check"])
+        vm.close()
+    return True
 
-    return needs_recovery, orphan_present, marker_ok
+
+def check_partition():
+    """Open p3, report ext4 state, verify the marker, run e2fsck."""
+    print("\n===== checking p3 after shutdown =====")
+    loop = subprocess.check_output(
+        ["losetup", "-fP", "--show", IMG], text=True).strip()
+    part = f"{loop}p3"
+    result = {"needs_recovery": None, "orphan_present": None,
+              "marker": False, "fsck": None}
+    try:
+        subprocess.check_call(["cryptsetup", "open", "--key-file", KEY_FILE,
+                               part, MAPPER])
+        dev = f"/dev/mapper/{MAPPER}"
+        try:
+            dump = subprocess.check_output(["dumpe2fs", "-h", dev],
+                                           text=True,
+                                           stderr=subprocess.STDOUT)
+            print(dump)
+            result["needs_recovery"] = "needs_recovery" in dump
+            result["orphan_present"] = "orphan_present" in dump
+
+            if result["needs_recovery"] or result["orphan_present"]:
+                print("p3 is dirty; boot-time mount would replay the journal.")
+            else:
+                print("p3 is clean.")
+
+            mnt = tempfile.mkdtemp(dir=BASE, prefix="shutdown-mnt-")
+            try:
+                subprocess.check_call(["mount", dev, mnt])
+                path = os.path.join(mnt, "persistent_artix", "overlayfs",
+                                    "upper", "root", "shutdown-marker")
+                if os.path.exists(path):
+                    with open(path) as f:
+                        print(f"marker: {f.read().strip()}")
+                    result["marker"] = True
+                else:
+                    print("marker MISSING")
+                    subprocess.call(["find", mnt, "-maxdepth", "6",
+                                     "-type", "f"])
+            finally:
+                subprocess.call(["umount", mnt])
+                os.rmdir(mnt)
+
+            # Read-only check after the journal replay (rw mount above).
+            fsck = subprocess.run(["e2fsck", "-fn", dev], text=True,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+            result["fsck"] = fsck.returncode
+            print(f"e2fsck -fn rc={fsck.returncode}")
+            print(fsck.stdout)
+        finally:
+            subprocess.call(["cryptsetup", "close", MAPPER])
+    finally:
+        subprocess.call(["losetup", "-d", loop])
+    return result
 
 
 def main():
-    os.makedirs(DATA, exist_ok=True)
-    os.makedirs("/mnt", exist_ok=True)
+    if os.geteuid() != 0:
+        fail("run as root (loop devices + LUKS mapper): "
+             "sudo python3 privacy/tests/qemu-shutdown-test.py")
+    for tool in ("qemu-system-x86_64", "xorriso", "cryptsetup", "sfdisk",
+                 "dumpe2fs", "e2fsck", "losetup"):
+        if not shutil.which(tool):
+            fail(f"missing tool: {tool}")
 
+    os.makedirs(DATA, exist_ok=True)
     iso = find_iso()
-    print(f"Using ISO: {iso}")
+    label = iso_label(iso)
+    print(f"ISO:   {iso}")
+    print(f"label: {label}")
 
     kernel, initrd = prepare_boot_files(iso)
-    label = iso_label(iso)
+    create_flash_image(iso)
 
-    print("=== Creating flash image with persistence ===")
-    img = create_flash_image(iso)
-
-    print("=== Booting in QEMU (normal dinit boot) ===")
-    vm = VM(kernel, initrd, img, label)
-
-    try:
-        print("\n===== Wait for LightDM login prompt =====")
-        vm.login()
-
-        print("\n===== Create marker and shutdown =====")
-        # Create a marker file in the persistent overlay
-        vm.sh("echo 'shutdown-test-$(date)' | sudo tee /root/shutdown-marker")
-        vm.sh("sync")
-
-        print("Initiating clean shutdown via dinitctl...")
-        vm.send("sync; sudo dinitctl shutdown\n")
-
-        # Wait for QEMU to exit (no-reboot means it stops)
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            if vm.p.poll() is not None:
-                print(f"QEMU exited with code {vm.p.returncode}")
-                break
-            time.sleep(1)
-        else:
-            print("ERROR: QEMU did not shut down in time")
-            vm.p.kill()
-            vm.p.wait()
-
-        vm.log.write(b"\n#### QEMU shutdown complete\n")
-        vm.log.flush()
-
-    finally:
-        vm.close()
-
-    # Now check the persistence partition
-    print("\n===== Checking persistence partition after shutdown =====")
-    needs_recovery, orphan_present, marker_ok = check_persistence_partition(
-        f"{img}p3", KEY_FILE)
+    exited = boot_and_shutdown(kernel, initrd, label)
+    os.sync()
+    res = check_partition()
 
     print("\n===== RESULTS =====")
-    print(f"needs_recovery: {needs_recovery} (should be False)")
-    print(f"orphan_present: {orphan_present} (should be False)")
-    print(f"marker_survived: {marker_ok} (should be True)")
+    print(f"qemu_exited:     {exited}")
+    print(f"needs_recovery:  {res['needs_recovery']}  (want False)")
+    print(f"orphan_present:  {res['orphan_present']}  (want False)")
+    print(f"marker_survived: {res['marker']}  (want True)")
+    print(f"e2fsck -fn rc:   {res['fsck']}  (want 0)")
+    print(f"console log:     {LOG}")
 
-    if needs_recovery or orphan_present or not marker_ok:
-        print("\n!!! SHUTDOWN TEST FAILED !!!")
-        sys.exit(1)
-    else:
-        print("\n>>> SHUTDOWN TEST PASSED <<<")
-        sys.exit(0)
+    ok = (exited and res["needs_recovery"] is False
+          and res["orphan_present"] is False and res["marker"]
+          and res["fsck"] == 0)
+    print("\n>>> SHUTDOWN TEST PASSED <<<" if ok
+          else "\n!!! SHUTDOWN TEST FAILED !!!")
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":
