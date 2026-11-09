@@ -222,7 +222,7 @@ def main():
         vm.sh("echo ===B0===; sudo privacy-mode status")
         vm.sh("for i in $(seq 1 60); do "
               "sudo ss -ltn | grep -q '127.0.0.1:4444 ' && break; sleep 2; "
-              "done; sudo ss -ltn | grep 4444; pgrep -ax i2pd")
+              "done; sudo ss -ltn | grep 4444; pgrep -af i2pd")
 
         print("\n===== B1: files, profile prefs and menu entry =====")
         vm.sh("echo ===B1===; ls -l /usr/local/bin/i2p-browser "

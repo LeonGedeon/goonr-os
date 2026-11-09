@@ -28,7 +28,9 @@ fail() {
 [ -r "$PROFILE_TEMPLATE" ] || fail "I2P profile template is missing ($PROFILE_TEMPLATE)."
 
 # The proxy is the only route this profile allows; do not start without it.
-pgrep -x i2pd >/dev/null 2>&1 ||
+# Match the command line, not comm: dinit starts /usr/bin/i2pd and the process
+# does not necessarily keep "i2pd" as its exact comm (pgrep -x missed it).
+pgrep -f '^(/[^ ]*/)?i2pd( |$)' >/dev/null 2>&1 ||
     fail "the I2P router (i2pd) is not running; start I2P in Privacy network first."
 ss -ltn 2>/dev/null | grep -q "127.0.0.1:${PROXY_PORT} " ||
     fail "nothing is listening on 127.0.0.1:${PROXY_PORT}; i2pd's HTTP proxy is not ready."
