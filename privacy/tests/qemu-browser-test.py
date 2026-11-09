@@ -252,6 +252,17 @@ def main():
               "\"$HOME/.local/share/i2p-browser/profile/user.js\"")
         vm.sh("pgrep -af librewolf || echo 'no librewolf process left'")
 
+        print("\n===== B2b: the I2P profile cannot reach clearnet =====")
+        vm.sh("echo ===B2b===; timeout 90 i2p-browser --headless --dump-dom "
+              "http://example.com >/tmp/clearnet.dom 2>/tmp/clearnet.err; "
+              "echo dom-rc=$?; wc -c /tmp/clearnet.dom; "
+              "grep -c 'Example Domain' /tmp/clearnet.dom || "
+              "echo no-clearnet-page; tail -n 5 /tmp/clearnet.err",
+              timeout=150)
+        vm.sh("curl -sS --max-time 20 --proxy http://127.0.0.1:4444 "
+              "http://example.com -o /tmp/proxy.out "
+              "-w 'proxy-http=%{http_code}\\n'; head -c 200 /tmp/proxy.out; echo")
+
         print("\n===== B3: wrapper passes the dedicated profile =====")
         vm.sh("echo ===B3===; cat > /tmp/fake-librewolf <<'EOF'\n"
               "#!/bin/sh\nprintf '%s\\n' \"$@\" > /tmp/i2p-argv.txt\nEOF\n"
