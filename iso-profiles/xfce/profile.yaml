@@ -1,5 +1,4 @@
 ---
-
 live-session:
   user: artix
   # Stock live password.  LUKS is the security boundary; change this on the
@@ -28,10 +27,12 @@ rootfs:
     - gnome-keyring
     - i2pd
     - leafpad
+    - librewolf
     - nftables
     - lightdm-gtk-greeter
     - pavucontrol
     - tor
+    - torbrowser-launcher
     - xfce4
     - xfce4-goodies
     - zenity

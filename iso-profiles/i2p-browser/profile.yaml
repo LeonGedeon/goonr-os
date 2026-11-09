@@ -1,0 +1,78 @@
+---
+
+# I2P browser profile
+#
+# This profile is layered on top of the base xfce profile.  It adds the I2P
+# browser stack: i2pd is started, every bundled browser is configured to route
+# its HTTP/HTTPS traffic through the I2P HTTP proxy (127.0.0.1:4444), and the
+# default privacy.conf keeps I2P on with I2P_DIRECT_IN_SYSTEM_MODE=yes so the
+# i2pd skuid is exempt from the firewall and i2pd is allowed to connect
+# directly (bypassing Tor).  Tor still runs for the Tor Browser.
+#
+# How it works with I2P_DIRECT_IN_SYSTEM_MODE=no:
+#   With that flag off, i2pd is stopped in system mode and the firewall has no
+#   i2pd skuid exception, so i2pd's own traffic would be dropped.  The I2P
+# browser profile therefore defaults to yes.  Setting it to no is possible
+#   (privacy-mode set I2P_DIRECT_IN_SYSTEM_MODE no) but then i2pd stops and the
+#   I2P proxy is gone; the browsers fall back to whatever the firewall allows.
+#   This is a deliberate tradeoff: i2pd cannot run through Tor, so in system
+#   mode it must be direct or it cannot run at all.
+
+live-session:
+  user: artix
+  password: artix
+  autologin: true
+  use-xlibre: false
+  services:
+    - acpid
+    - cronie
+    - metalog
+    - connmand
+    - lightdm
+  user-services:
+    - dbus
+    - pipewire
+    - pipewire-pulse
+    - wireplumber
+
+rootfs:
+  packages:
+    - atril
+    - connman
+    - connman-gtk
+    - epiphany
+    - gnome-keyring
+    - i2pd
+    - leafpad
+    - librewolf
+    - nftables
+    - lightdm-gtk-greeter
+    - pavucontrol
+    - tor
+    - torbrowser-launcher
+    - xfce4
+    - xfce4-goodies
+    - zenity
+  packages-init:
+    dinit:
+      - pipewire-dinit
+      - pipewire-pulse-dinit
+      - wireplumber-dinit
+      - userspawn-dinit
+      - lightdm-dinit
+      - metalog-dinit
+      - connman-dinit
+      - i2pd-dinit
+      - tor-dinit
+
+livefs:
+  packages:
+    - amd-ucode
+    - artix-docs
+    - artix-grub-live
+    - gparted
+    - intel-ucode
+    - squashfs-tools
+  packages-init:
+    dinit:
+      - artix-live-dinit
