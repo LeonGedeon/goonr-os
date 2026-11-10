@@ -6,7 +6,7 @@ ARTIX_PERSIST + ext4), boots it as a disk with the real initramfs, enters the
 persistence passphrase, then switches to the normal dinit boot path (serial
 getty added at runtime, as in qemu-privacy-test.py -- the shipped image has no
 ttyS0 getty).  After logging in it writes a marker, syncs and requests a clean
-shutdown with ``dinitctl shutdown``.
+shutdown with ``poweroff`` (the same path the desktop "Shut down" takes).
 
 Then the image is checked on the host: p3 is opened again and we report
 
@@ -102,7 +102,7 @@ def prepare_boot_files(iso):
 
 def run(*cmd, **kw):
     print("+", " ".join(cmd))
-    return subprocess.check_call(cmd, **kw)
+    return subprocess.run(cmd, check=True, **kw)
 
 
 def create_flash_image(iso):
@@ -303,18 +303,32 @@ def boot_and_shutdown(kernel, initrd, label):
         vm.sh("grep -E ' /run/artix/cowspace | / ' /proc/mounts", settle=1.0)
         vm.sh(f"echo shutdown-test-$(date) | sudo tee {MARKER}; sync", settle=1.5)
         vm.sh(f"sudo cat {MARKER}")
-        vm.log.write(b"\n#### sync; sudo dinitctl shutdown\n")
+        vm.log.write(b"\n#### sync; sudo poweroff\n")
         vm.log.flush()
-        vm.send("sync; sudo dinitctl shutdown\n")
+        # `dinitctl shutdown` only halts this dinit ("reboot: System halted"),
+        # which never exits QEMU.  The desktop's "Shut down" ends in
+        # /usr/sbin/shutdown -p, i.e. `poweroff`, which is what we test here.
+        vm.send("sync; sudo poweroff\n")
 
         deadline = time.time() + 240
+        last_report = time.time()
+        # Keep draining the serial pipe: the guest prints the shutdown hook's
+        # output ("Disabling swap", "Unmounting filesystems", ...) while it
+        # tears down, and a full pipe buffer would block the guest's console
+        # writes and look exactly like a hung poweroff.
         while time.time() < deadline:
+            while vm.pump(0.2):
+                pass
             if vm.p.poll() is not None:
                 print(f"\nQEMU exited with code {vm.p.returncode}")
                 # `return` alone would hand back None and make main() report
                 # FAILED even after a clean poweroff.
                 return True
-            time.sleep(1)
+            if time.time() - last_report >= 30:
+                last_report = time.time()
+                print(f"... still waiting for poweroff "
+                      f"({int(240 - (deadline - time.time()))}s elapsed)")
+            time.sleep(0.5)
         print("ERROR: QEMU did not power off within 240s")
         return False
     finally:
