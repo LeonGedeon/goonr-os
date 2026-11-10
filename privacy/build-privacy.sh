@@ -59,6 +59,11 @@ if [[ ${FORCE_FULL:-0} == 1 ]] || \
     echo "==> Profile changed (or no prior build state); forcing rootfs/livefs rebuild"
     rm -rf "${BUILD_ROOT}/rootfs" "${BUILD_ROOT}/rootfs.lock" \
            "${BUILD_ROOT}/livefs" "${BUILD_ROOT}/livefs.lock"
+    # make_grub() is skipped while grub.lock exists, but the ISO's
+    # /boot/grub/*.cfg is copied from the livefs (artix-grub-live templates,
+    # shadowed by our live-overlay).  Without this the ISO keeps the previous
+    # kernels.cfg and livefs-only changes (e.g. console=ttyS0) never appear.
+    rm -f "${BUILD_ROOT}/grub.lock"
 else
     echo "==> Profile unchanged; reusing rootfs/livefs"
 fi

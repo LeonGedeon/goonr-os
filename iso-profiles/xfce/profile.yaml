@@ -52,7 +52,6 @@ rootfs:
 livefs:
   packages:
     - amd-ucode
-    - artix-docs
     - artix-grub-live
     - gparted
     - intel-ucode
