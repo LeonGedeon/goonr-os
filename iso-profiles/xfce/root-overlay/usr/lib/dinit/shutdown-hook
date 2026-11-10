@@ -1,0 +1,60 @@
+#!/bin/sh
+#
+# Override of the stock dinit-rc shutdown hook.
+#
+# The live root is an overlayfs whose writable upper layer lives on the
+# persistent ext4 filesystem (mounted at /run/artix/cowspace).  Two things go
+# wrong on a normal poweroff:
+#
+#  * `umount -r -a` only *detaches* that ext4 from the mount namespace while
+#    overlayfs still holds the superblock, so ext4 never writes a clean
+#    superblock and the partition stays marked needs_recovery/orphan_present.
+#    The next boot then has to replay the journal.
+#  * The mapper can never be closed while the overlay uses it, which is fine:
+#    `cryptsetup` reports the busy device and the kernel powers off anyway.
+#
+# Remounting the upper layer read-only *before* anything unmounts it makes
+# ext4 flush its journal and clear the dirty flags (verified: remount,ro
+# clears both flags; a plain umount of the busy overlay upper does not).
+# Only done when persistence is really ext4, so a tmpfs session is unaffected.
+
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+# check if cryptsetup is enabled
+[ -x /usr/lib/dinit/cryptsetup ] && CRYPT=1
+
+echo "Disabling swap"
+swapoff -a
+
+# Flush the persistent overlay storage while it is still mounted.  This must
+# run before `umount -a`: afterwards the mount is gone from the namespace and
+# the ext4 superblock is never marked clean.
+if grep -q ' /run/artix/cowspace ext4 rw' /proc/mounts; then
+    echo "Flushing persistent overlay storage"
+    sync
+    if mount -o remount,ro /run/artix/cowspace; then
+        echo "Persistent storage is clean"
+    else
+        echo "Warning: could not remount /run/artix/cowspace read-only"
+    fi
+fi
+
+echo "Unmounting filesystems"
+umount -r -a -t nosysfs,noproc,nodevtmpfs,notmpfs
+echo "Remounting root read-only"
+mount -n -o remount,ro /
+echo "Syncing disks"
+sync
+
+export DM_DISABLE_UDEV=1
+
+echo "Locking crypt devices"
+[ -n "$CRYPT" ] && /usr/lib/dinit/cryptsetup remaining stop
+
+echo "Disabling LVM"
+# Suppress FD warnings since we only do this on shutdown
+export LVM_SUPPRESS_FD_WARNINGS=1
+[ -x /usr/bin/vgchange ] && [ $(vgs | wc -l) -gt 0 ] && vgchange -an
+
+echo "Locking remaining crypt devices"
+[ -n "$CRYPT" ] && /usr/lib/dinit/cryptsetup early stop
