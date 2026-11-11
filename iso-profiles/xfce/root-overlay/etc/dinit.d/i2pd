@@ -1,0 +1,14 @@
+# Overrides the i2pd-dinit service.
+#
+# - i2pd-wait blocks until connmand has an IPv4 address and a resolver; without
+#   it the first reseed fails with EBUSY and i2pd never builds tunnels.
+# - clock-sync runs first: SSU2 peers reject sessions when the clock is wrong.
+# - network-online is the point at which connmand has finished DHCP.
+type            = process
+command         = /usr/local/bin/i2pd-wait
+smooth-recovery = true
+logfile         = /var/log/dinit/i2pd.log
+run-as          = i2pd
+depends-on      = clock-sync
+depends-on      = network-online.target
+before          = login.target

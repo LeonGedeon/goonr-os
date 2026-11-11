@@ -1,0 +1,9 @@
+# Overrides the tor-dinit service: start only after the clock has been
+# stepped.  Tor logs "Clock skew" and refuses to bootstrap when the RTC is
+# wrong, which is common on live USBs.
+type            = process
+command         = /usr/bin/tor --runasdaemon 0
+smooth-recovery = true
+logfile         = /var/log/dinit/tor.log
+depends-on      = clock-sync
+before          = login.target

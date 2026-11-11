@@ -1,0 +1,28 @@
+#!/bin/sh
+# Wait until connmand has configured a global IPv4 address and an upstream
+# resolver before starting i2pd.
+#
+# Starting i2pd before DHCP completes makes its first reseed attempt fail with
+# "Device or resource busy" (getaddrinfo/connect on a not-yet-configured
+# network) and i2pd then sits with an empty NetDB: the proxies bind, but no
+# tunnels are built and .i2p does not work until the service is restarted.
+#
+# The timeout is a safety net; if the network never comes up we still start
+# i2pd so that a local-only setup is not blocked forever.
+i=0
+while [ "$i" -lt 180 ]; do
+    ns=$(awk '/^[[:space:]]*nameserver[[:space:]]/{print $2; exit}' /etc/resolv.conf 2>/dev/null)
+    if ip -4 addr show scope global 2>/dev/null | grep -q 'inet ' &&
+       [ -n "$ns" ] && [ "$ns" != 127.0.0.1 ] && [ "$ns" != ::1 ]; then
+        echo "i2pd-wait: network ready after ${i}s (nameserver $ns)"
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+[ "$i" -ge 180 ] && echo "i2pd-wait: timed out waiting for the network, starting anyway"
+
+# frompeers=false: the system clock is stepped once at boot by clock-sync.
+# Letting SSU2 peers adjust i2pd's own offset on top of that caused repeated
+# "Backward clock jump" errors and unstable tunnel timestamps.
+exec /usr/bin/i2pd --log=stdout --service --nettime.frompeers=false "$@"

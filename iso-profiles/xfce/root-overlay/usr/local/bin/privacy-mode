@@ -112,6 +112,11 @@ table inet privacy {
     meta skuid "$TOR_USER" accept
     $flt_i2p
     udp sport 68 udp dport 67 accept
+    # NTP is the one deliberate direct egress in system mode: clock-sync must
+    # step the clock before tor can bootstrap.  It reveals only that this host
+    # queried an NTP server, and only for the first seconds after boot.
+    meta nfproto ipv4 udp dport 123 accept
+    meta nfproto ipv6 udp dport 123 accept
   }
 }
 EOF

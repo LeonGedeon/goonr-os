@@ -1,0 +1,8 @@
+# Steps the clock once the network is up, before Tor and i2pd start.
+# Tor/i2pd depend on this service; it is also pulled in by boot.d so that the
+# clock is corrected even when both are disabled.
+type            = scripted
+command         = /usr/local/bin/clock-sync
+restart         = false
+logfile         = /var/log/dinit/clock-sync.log
+depends-on      = network-online.target
