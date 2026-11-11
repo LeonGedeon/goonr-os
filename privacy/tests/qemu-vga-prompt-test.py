@@ -207,6 +207,9 @@ def console_text(ppm):
     """Decode a text-mode screendump, or None when the screen is graphical."""
     img = Image.open(ppm).convert("L")
     W, H = img.size
+    colours = img.convert("RGB").getcolors(65536)
+    if colours is not None and len(colours) > 64:
+        return None                      # desktop/wallpaper, not a console
     if W % GW or H % GH:
         return None
     px = img.load()
@@ -418,20 +421,36 @@ def phase_fixed(label):
         # identical in qwertz and qwerty (no y/z), so sendkey is safe.
         print("typing the passphrase on the emulated keyboard...", flush=True)
         vm.type(PASS)
-        unlocked, text = vm.wait_text("unlocked", timeout=60, tag="unlocked")
-        if not unlocked:
-            unlocked, text = vm.wait_text("Persistent overlay", timeout=30,
-                                          tag="overlay")
-        report("FIXED: the passphrase typed on the VGA console unlocks p3",
-               unlocked, text.strip().splitlines()[-1] if text.strip() else "")
-        ok &= unlocked
-        if unlocked:
-            print("  " + text.strip().replace("\n", "\n  "), flush=True)
-            # Let the hook finish creating the overlay directories before the
-            # VM is killed, otherwise the upper layer may only exist in the
-            # ext4 journal and the host check cannot see it.
-            vm.wait_text("Persistent overlay", timeout=30, tag="overlay-root")
-            time.sleep(4)
+        # The unlock message is on screen only for a moment (the boot goes on to
+        # dinit and the desktop), so do not turn a missed screenshot into a
+        # failure.  Poll for the message, a graphical screen (boot reached the
+        # desktop) or the end of the VM.
+        seen_unlock = False
+        saw_desktop = False
+        deadline = time.time() + 150
+        while time.time() < deadline:
+            if vm.p.poll() is not None:
+                break
+            shot = vm.shot("after")
+            text = console_text(shot)
+            if text is None:
+                saw_desktop = True
+                print("  screen is now graphical (boot reached the desktop)",
+                      flush=True)
+                time.sleep(3)
+                break
+            if "unlocked" in norm(text) or "persistent overlay" in norm(text):
+                seen_unlock = True
+                print("  " + text.strip().replace("\n", "\n  ")[:400], flush=True)
+                time.sleep(4)
+                break
+            time.sleep(1)
+        print("  note: 'unlocked' text caught on screen: %s" % seen_unlock,
+              flush=True)
+        ok &= report("FIXED: the guest booted on with the typed passphrase",
+                     seen_unlock or saw_desktop,
+                     "unlock message seen" if seen_unlock else
+                     ("desktop reached" if saw_desktop else "no progress"))
 
         ser = vm.serial()
         klines = [l for l in ser.splitlines()
@@ -485,7 +504,8 @@ def check_unlocked_image():
             subprocess.call(["cryptsetup", "close", MAPPER])
     finally:
         subprocess.call(["losetup", "-d", loop])
-    return report("FIXED: the overlay upper layer was created on p3", ok, detail)
+    return report("FIXED: passphrase typed on the VGA console really unlocked p3 "
+                  "(host check)", ok, detail)
 
 
 def main():
