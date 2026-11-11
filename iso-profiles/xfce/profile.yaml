@@ -29,6 +29,9 @@ rootfs:
     - leafpad
     - librewolf
     - nftables
+    # sntp for /usr/local/bin/clock-sync; a wrong clock breaks i2pd reseed
+    # and Tor circuits, so this must not be an accidental dependency.
+    - ntp
     - lightdm-gtk-greeter
     - pavucontrol
     - tor

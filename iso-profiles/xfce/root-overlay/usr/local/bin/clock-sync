@@ -3,11 +3,21 @@
 #
 # Tor refuses to build circuits and I2P rejects transport handshakes when the
 # clock is wrong; a live USB may boot on a machine whose RTC is off by hours.
-# The ISO ships ntp (sntp) but does not start ntpd, so do a single blocking
-# step here and let Tor/i2pd depend on this service.
+# The ISO ships the ntp package (for sntp; ntpd is not started) and pins it in
+# profile.yaml, so a missing sntp means the image itself is broken.
 #
-# Best effort: never fail the boot.  If NTP is unreachable, Tor will still
-# start and report the skew itself.
+# A missing sntp is a hard failure on purpose: Tor/i2pd depend on this service,
+# so dinit will not start them and the problem shows up in
+# /var/log/dinit/clock-sync.log instead of silently running with a wrong clock
+# (a 1 h-fast RTC was enough to break i2pd's reseed).
+# If NTP is merely unreachable the clock is left alone and the boot continues;
+# Tor/i2pd then report the skew themselves.
+if ! command -v sntp >/dev/null 2>&1; then
+    echo "clock-sync: ERROR: sntp not found (ntp package missing from the image?)" >&2
+    echo "clock-sync: refusing to continue; tor and i2pd depend on this service" >&2
+    exit 1
+fi
+
 for server in 0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org; do
     if sntp -S -t 8 "$server" 2>&1; then
         echo "clock-sync: clock set from $server: $(date -u)"
