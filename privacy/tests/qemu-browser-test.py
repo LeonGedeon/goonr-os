@@ -14,7 +14,20 @@ Checks:
   B4  torbrowser-privacy launches the per-user bundle torbrowser-launcher
       installs, with TOR_SKIP_LAUNCH only in system mode;
   B5  a missing bundle falls back to torbrowser-launcher;
-  B6  the I2P browser refuses to start when i2pd is not running.
+  B6  the I2P browser refuses to start when i2pd is not running;
+  B7  i2pd really reaches I2P: reseed delivered router infos (netDb >= 25
+      and no "Give up"), the router console shows known routers, a non
+      Unknown network status and at least one established tunnel, and
+      http://stats.i2p loads (HTTP 200 with a body) through
+      127.0.0.1:4444.  B7 polls for up to 10 minutes and FAILS the suite
+      (exit status 1) if I2P is not reachable.  It runs before B6 so that
+      i2pd has had the whole boot to build tunnels (B6 stops it).
+
+Note on B7 and reseed logging: i2pd 3.0.0 logs reseed *failures*
+("Reseed: SU3 download failed", "Give up") but has no success line at the
+default log level, so the positive evidence is the router infos that the
+reseed actually wrote into /var/lib/i2pd/netDb plus the console counts
+built from them; the reseed log lines are printed as supporting evidence.
 
 The Tor Browser bundle itself is not downloaded here (that needs the network
 and is done by torbrowser-launcher on first use), so B4/B5 use a stub at the
@@ -25,6 +38,7 @@ Usage:
 """
 import glob
 import os
+import re
 import select
 import subprocess
 import sys
@@ -149,6 +163,12 @@ class VM:
         self.send(text + "\n")
         time.sleep(settle)
 
+    def probe(self, cmd, marker="I2PSTAT ", timeout=150):
+        """Send one command and return the rest of its unique marker line."""
+        self.send(cmd + "\n")
+        self.wait(marker, timeout=timeout)
+        return self.read_line()
+
     def sh(self, cmd, timeout=180, settle=0.5):
         self.n += 1
         tag = "Q%04d" % self.n
@@ -191,6 +211,88 @@ class VM:
             except Exception:
                 pass
         self.log.close()
+
+
+# One guest-side probe printing a single machine-readable line.  It reports
+# what the reseed actually delivered (netDb router files), what the router
+# console says (routers, network status, established tunnels) and whether a
+# real .i2p page comes back through i2pd's HTTP proxy.
+I2P_PROBE = (
+    'NETDB=$(sudo find /var/lib/i2pd/netDb -type f 2>/dev/null | wc -l); '
+    'HP=$(curl -s --max-time 10 http://127.0.0.1:7070/ '
+    '| sed "s/<[^>]*>/ /g" | tr -s " \\n" " "); '
+    'RT=$(echo "$HP" | grep -oE "Routers: [0-9]+" | grep -oE "[0-9]+" | head -1); '
+    'NS=$(echo "$HP" | grep -oE "Network status: *[A-Za-z]+" '
+    '| grep -oE "[A-Za-z]+$" | head -1); '
+    'CT=$(echo "$HP" | grep -oE "Client Tunnels: [0-9]+" '
+    '| grep -oE "[0-9]+" | head -1); '
+    'TE=$(curl -s --max-time 10 "http://127.0.0.1:7070/?page=i2p_tunnels" '
+    '| grep -c "class=\\"tunnel established\\""); '
+    'HC=$(curl -s --max-time 45 -x http://127.0.0.1:4444 http://stats.i2p '
+    '-o /tmp/i2p-stats.out -w "%{http_code}"); '
+    'SZ=$(wc -c < /tmp/i2p-stats.out 2>/dev/null || echo 0); '
+    'RD=$(sudo grep -c "Reseed: SU3 download failed" '
+    '/var/log/dinit/i2pd.log 2>/dev/null || echo 0); '
+    'GU=$(sudo grep -c "Reseed: Failed to reseed from servers. Give up" '
+    '/var/log/dinit/i2pd.log 2>/dev/null || echo 0); '
+    'echo "I2PSTAT netdb=$NETDB routers=$RT status=$NS client=$CT '
+    'established=$TE http=$HC size=$SZ su3fail=$RD giveup=$GU"'
+)
+
+
+def _num(vals, key):
+    try:
+        return int(vals.get(key) or 0)
+    except ValueError:
+        return 0
+
+
+def wait_for_i2p(vm, timeout=600):
+    """Poll until reseed, console and proxy all prove I2P works."""
+    print("polling up to %ds; PASS needs router infos from reseed, a built "
+          "tunnel and stats.i2p HTTP 200 through 127.0.0.1:4444" % timeout)
+    start = time.time()
+    vals = {}
+    while True:
+        line = vm.probe(I2P_PROBE)
+        vals = dict(re.findall(r"(\w+)=(\S*)", line))
+        elapsed = int(time.time() - start)
+        reseed_ok = _num(vals, "netdb") >= 25 and _num(vals, "giveup") == 0
+        console_ok = (_num(vals, "routers") >= 25
+                      and vals.get("status") not in ("", "Unknown")
+                      and (_num(vals, "client") >= 1
+                           or _num(vals, "established") >= 1))
+        proxy_ok = vals.get("http") == "200" and _num(vals, "size") > 100
+        print("[%3ds] netdb=%-4s routers=%-4s status=%-10s client=%-3s "
+              "proxy=%s/%sB  -> reseed=%s console=%s i2p=%s" % (
+                  elapsed, vals.get("netdb"), vals.get("routers"),
+                  vals.get("status"), vals.get("client"),
+                  vals.get("http"), vals.get("size"),
+                  "ok" if reseed_ok else "wait",
+                  "ok" if console_ok else "wait",
+                  "ok" if proxy_ok else "wait"))
+        if elapsed % 90 < 25:
+            vm.sh("sudo grep -i reseed /var/log/dinit/i2pd.log | tail -4")
+        if reseed_ok and console_ok and proxy_ok:
+            print("B7 result: I2P reachable after %ds "
+                  "(netdb=%s routers=%s client_tunnels=%s status=%s)" % (
+                      elapsed, vals.get("netdb"), vals.get("routers"),
+                      vals.get("client"), vals.get("status")))
+            vm.sh("echo 'stats.i2p body:'; sed 's/<[^>]*>/ /g' "
+                  "/tmp/i2p-stats.out | tr -s ' \\n' ' ' | head -c 200")
+            return True
+        if elapsed >= timeout:
+            print("B7 result: I2P NOT reachable after %ds "
+                  "(netdb=%s routers=%s tunnels=%s status=%s http=%s)" % (
+                      elapsed, vals.get("netdb"), vals.get("routers"),
+                      vals.get("established"), vals.get("status"),
+                      vals.get("http")))
+            vm.sh("sudo grep -iE 'reseed|NetDb' /var/log/dinit/i2pd.log "
+                  "| tail -12")
+            vm.sh("sed 's/<[^>]*>/ /g' /tmp/i2p-stats.out "
+                  "| tr -s ' \\n' ' ' | head -c 300")
+            return False
+        time.sleep(15)
 
 
 def main():
@@ -301,6 +403,9 @@ def main():
               "cat /tmp/tb-launcher.txt; "
               "mv /tmp/tb-start.desktop \"$TBB/start-tor-browser.desktop\"")
 
+        print("\n===== B7: i2pd really reaches I2P =====")
+        i2p_ok = wait_for_i2p(vm, timeout=600)
+
         print("\n===== B6: I2P browser refuses without i2pd =====")
         vm.sh("echo ===B6===; sudo privacy-mode set TOR_MODE system; "
               "sleep 3; sudo dinitctl status i2pd; "
@@ -311,6 +416,7 @@ def main():
               "done; sudo ss -ltn | grep 4444")
 
         print("\n===== DONE =====")
+        print(">>> I2P TEST PASSED <<<" if i2p_ok else ">>> I2P TEST FAILED <<<")
         vm.log.write(b"\n#### sync; sudo poweroff\n")
         vm.log.flush()
         vm.send("sync; sudo poweroff\n")
@@ -318,9 +424,10 @@ def main():
             vm.p.wait(timeout=90)
         except subprocess.TimeoutExpired:
             print("!! VM did not power off")
+        return 0 if i2p_ok else 1
     finally:
         vm.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
