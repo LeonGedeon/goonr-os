@@ -138,9 +138,13 @@ stick):
   monitor `sendkey` must unlock p3, and `/boot/grub/kernels.cfg` must keep
   `console=ttyS0` for kernel debugging.
 
-The screendumps are decoded exactly (PSF 8x16 glyph match, no OCR) and kept in
-`/tmp/opencode/vga-prompt/{repro,fixed}/`. Host-side confirmation: the LUKS
-container is re-opened and `persistent_artix/overlayfs/upper` must exist.
+The screendumps are decoded by exact PSF 8x16 glyph matching (no OCR) and kept
+in `/tmp/opencode/vga-prompt/{repro,fixed}/`. Note: the exact matching only
+holds for the Linux console font; the firmware/SeaBIOS screen in the REPRO phase
+uses a different font, so there it is only used to look for the *absence* of a
+string — the real REPRO evidence is the frozen screen plus the serial log.
+Host-side confirmation: the LUKS container is re-opened and
+`persistent_artix/overlayfs/upper` must exist.
 `MENU_DOWN=n` overrides the number of Down presses used to pick the boot entry
 (the default is 3, i.e. `From Stick/HDD`, which shares its cmdline with
 `From CD/DVD/ISO`).
