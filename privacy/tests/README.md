@@ -117,6 +117,49 @@ The actual Tor Browser bundle is not downloaded by the test (that is
 its arguments and environment.  LibreWolf is launched for real.  Transcript:
 `/tmp/opencode/browser-test.log`.
 
+## LUKS prompt on the VGA console, not only on serial (root)
+
+```bash
+sudo privacy/tests/qemu-vga-prompt-test.py
+```
+
+Two phases on one throw-away image (ISO + LUKS2 `ARTIX_PERSIST` p3, as the real
+stick):
+
+- **REPRO** boots the ISO kernel with the cmdline that was on the flashed stick
+  (`... console=ttyS0,115200`, no `console=tty0`) and a serial port that is
+  present but never answers (`-serial file:`). The hook asks for the passphrase
+  on ttyS0 (visible in the serial log) and blocks forever: the VGA screen shows
+  nothing after the firmware. This is exactly what a physical PC with a 16550A
+  and no serial connector does.
+- **FIXED** boots the same image through the ISO's own GRUB menu, so the cmdline
+  really comes from `/boot/grub/kernels.cfg` inside the built ISO. The prompt
+  must be readable on the 1024x768 text console, the passphrase typed with
+  monitor `sendkey` must unlock p3, and `/boot/grub/kernels.cfg` must keep
+  `console=ttyS0` for kernel debugging.
+
+The screendumps are decoded exactly (PSF 8x16 glyph match, no OCR) and kept in
+`/tmp/opencode/vga-prompt/{repro,fixed}/`. Host-side confirmation: the LUKS
+container is re-opened and `persistent_artix/overlayfs/upper` must exist.
+`MENU_DOWN=n` overrides the number of Down presses used to pick the boot entry
+(the default is 3, i.e. `From Stick/HDD`, which shares its cmdline with
+`From CD/DVD/ISO`).
+
+### Why the console order matters
+
+The **last** `console=` on the kernel command line becomes `/dev/console`. The
+initramfs hook writes its prompts to stdout and reads the passphrase with
+`read -s`, both of which are `/dev/console`. So `console=ttyS0` alone sends the
+prompt to a port nobody is looking at, and on a machine whose UART has no
+connector the `read` never returns. Always keep `console=tty0` **last**:
+
+```
+for kopt in x86_64 $kopts @kopts@ console=ttyS0,115200 console=tty0; do
+```
+
+Serial then still receives kernel `printk` (useful for debugging), but the
+hook's own messages and dinit output go to the VGA console only.
+
 ## Shutdown test (still required on real hardware)
 
 The old verification only used `init=/bin/sh`, so it never exercised dinit's
