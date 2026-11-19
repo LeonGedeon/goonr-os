@@ -1,4 +1,4 @@
-// I2P-only LibreWolf profile for the Artix privacy live image.
+// I2P-only LibreWolf profile for the GoonR OS privacy live image.
 //
 // /usr/local/bin/i2p-browser copies this file over <profile>/user.js on every
 // start, so these settings are re-applied at each launch and cannot be changed
@@ -50,3 +50,39 @@ user_pref("browser.startup.homepage", "about:blank");
 user_pref("datareporting.policy.dataSubmissionEnabled", false);
 user_pref("toolkit.telemetry.enabled", false);
 user_pref("app.shield.optoutstudies.enabled", false);
+
+// --- No JavaScript, WebGL or disk cache ------------------------------------
+// The upstream I2P-Browser disables JavaScript too.  An eepsite that needs it
+// must be enabled for the current session in about:config; user.js is
+// reinstalled on every launch, so the change cannot become permanent.
+user_pref("javascript.enabled", false);
+user_pref("webgl.disabled", true);
+user_pref("browser.cache.disk.enable", false);
+user_pref("browser.cache.disk_cache_ssl", false);
+
+// --- I2P specifics ----------------------------------------------------------
+// Eepsites are plain HTTP.  LibreWolf enables HTTPS-Only by default, which
+// rewrites http://site.i2p to https://site.i2p and breaks every eepsite.
+user_pref("dom.security.https_only_mode", false);
+user_pref("dom.security.https_only_mode_send_http_background_request", false);
+
+// Updates, blocklists and push cannot work over I2P.  Whatever LibreWolf still
+// tries at startup (remote settings) is forced through the proxy and fails
+// closed, so it costs time but cannot leak.
+user_pref("app.update.auto", false);
+user_pref("app.update.enabled", false);
+user_pref("extensions.update.enabled", false);
+user_pref("extensions.blocklist.enabled", false);
+user_pref("browser.safebrowsing.malware.enabled", false);
+user_pref("browser.safebrowsing.phishing.enabled", false);
+user_pref("browser.safebrowsing.downloads.enabled", false);
+user_pref("dom.push.enabled", false);
+user_pref("browser.region.network.url", "");
+user_pref("browser.region.update.enabled", false);
+
+// --- Fingerprinting, speculative connections and DNS -----------------------
+user_pref("privacy.resistFingerprinting", true);
+user_pref("network.proxy.socks_remote_dns", true);
+user_pref("browser.urlbar.speculativeConnect.enabled", false);
+user_pref("browser.places.speculativeConnect.enabled", false);
+user_pref("network.http.speculative-parallel-limit", 0);
