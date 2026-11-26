@@ -1,0 +1,131 @@
+#!/bin/sh
+# Launch LibreWolf with a dedicated, isolated I2P profile.
+#
+# The profile is named "I2P" in the menu/desktop entry and keeps its data in
+# ~/.local/share/librewolf-i2p, separate from the normal ~/.librewolf profile.
+#
+# Per-profile policies are not supported by LibreWolf, so this wrapper builds a
+# small private copy of the LibreWolf installation tree in the user's home:
+# every file is a symlink to /usr/lib/librewolf except the executable (copied,
+# because Gecko derives its application directory from /proc/self/exe) and
+# distribution/policies.json (I2P Search as the only search engine, clearnet
+# blocked).  Normal LibreWolf is untouched.
+#
+# Every request goes to i2pd's HTTP proxy on 127.0.0.1:4444.  The launcher
+# refuses to start when I2P is disabled or the proxy is not available, so a
+# missing proxy cannot turn into clearnet browsing.
+
+set -eu
+
+TEMPLATE_DIR=/usr/share/goonr/librewolf-i2p
+LIBREWOLF_DIR=${LIBREWOLF_DIR:-/usr/lib/librewolf}
+# Tests (and a custom build) may point at another executable; the normal path
+# uses the private application tree below.
+LIBREWOLF=${LIBREWOLF:-}
+PROFILE_ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/librewolf-i2p
+APP_DIR=$PROFILE_ROOT/app
+PROFILE_DIR=$PROFILE_ROOT/profile
+PRIVACY_MODE=/usr/local/bin/privacy-mode
+PROXY_PORT=4444
+WAIT_SECONDS=60
+
+fail() {
+    if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
+        zenity --error --title="LibreWolf (I2P)" --text="$1" >/dev/null 2>&1 || true
+    fi
+    echo "librewolf-i2p: $1" >&2
+    exit 1
+}
+
+if [ -n "$LIBREWOLF" ]; then
+    [ -x "$LIBREWOLF" ] || fail "LibreWolf is not executable ($LIBREWOLF)."
+else
+    [ -x "$LIBREWOLF_DIR/librewolf" ] ||
+        fail "LibreWolf is not installed ($LIBREWOLF_DIR/librewolf)."
+fi
+[ -r "$TEMPLATE_DIR/user.js" ] ||
+    fail "The I2P profile template is missing ($TEMPLATE_DIR/user.js)."
+[ -r "$TEMPLATE_DIR/policies.json" ] ||
+    fail "The I2P policy template is missing ($TEMPLATE_DIR/policies.json)."
+
+# privacy-mode get needs no root and reads /etc/privacy/privacy.conf.
+mode=$("$PRIVACY_MODE" get TOR_MODE 2>/dev/null || echo browsers)
+i2p=$("$PRIVACY_MODE" get I2P 2>/dev/null || echo on)
+direct=$("$PRIVACY_MODE" get I2P_DIRECT_IN_SYSTEM_MODE 2>/dev/null || echo no)
+
+[ "$i2p" = off ] &&
+    fail "I2P is turned off. Open 'Privacy network' and enable I2P first."
+[ "$mode" = off ] &&
+    fail "The privacy network is off. Open 'Privacy network' and enable I2P."
+if [ "$mode" = system ] && [ "$direct" != yes ]; then
+    fail "System mode stops i2pd. Switch Tor mode to 'browsers', or allow
+direct I2P in 'Privacy network', then try again."
+fi
+
+# Match the command line, not comm: dinit starts /usr/bin/i2pd and the process
+# does not necessarily keep "i2pd" as its exact comm.
+if ! pgrep -f '^(/[^ ]*/)?i2pd( |$)' >/dev/null 2>&1; then
+    # Re-apply the configured mode: this starts i2pd when I2P=on and restores
+    # the matching firewall rules.  The sudoers drop-in allows only
+    # privacy-mode, hence the indirection; -n prevents a password prompt.
+    echo "librewolf-i2p: starting i2pd" >&2
+    sudo -n "$PRIVACY_MODE" apply >/dev/null 2>&1 ||
+        fail "i2pd is not running and could not be started. Open
+'Privacy network' and enable I2P, then try again."
+fi
+
+# Wait for the HTTP proxy to bind.  Tunnel construction can take a few minutes
+# after boot, but the proxy port is what must exist before LibreWolf may start.
+i=0
+while [ "$i" -lt "$WAIT_SECONDS" ]; do
+    ss -ltn 2>/dev/null | grep -q "127.0.0.1:${PROXY_PORT} " && break
+    sleep 1
+    i=$((i + 1))
+done
+ss -ltn 2>/dev/null | grep -q "127.0.0.1:${PROXY_PORT} " ||
+    fail "i2pd is running but its HTTP proxy on 127.0.0.1:${PROXY_PORT} is not
+ready. Wait a minute and try again."
+
+# --- Private application tree with I2P-only policies -----------------------
+# Gecko takes its application directory from /proc/self/exe.  Symlinking the
+# executable would resolve back to /usr/lib/librewolf, so the executable is
+# copied; everything else is symlinked to the packaged installation.
+mkdir -p "$APP_DIR/distribution"
+for src in "$LIBREWOLF_DIR"/* "$LIBREWOLF_DIR"/.[!.]*; do
+    [ -e "$src" ] || continue
+    name=${src##*/}
+    case $name in
+        distribution|librewolf) continue ;;
+    esac
+    if [ -L "$APP_DIR/$name" ] || [ ! -e "$APP_DIR/$name" ]; then
+        ln -sfn "$src" "$APP_DIR/$name"
+    fi
+done
+if [ ! -x "$APP_DIR/librewolf" ] ||
+   [ "$LIBREWOLF_DIR/librewolf" -nt "$APP_DIR/librewolf" ]; then
+    cp -f "$LIBREWOLF_DIR/librewolf" "$APP_DIR/librewolf"
+    chmod 0755 "$APP_DIR/librewolf"
+fi
+install -m 0644 "$TEMPLATE_DIR/policies.json" \
+    "$APP_DIR/distribution/policies.json"
+
+# --- Seed the profile once --------------------------------------------------
+# On a persistent boot this must never overwrite the user's profile: only a
+# profile without user.js (first launch or a deliberately reset profile) is
+# seeded from the read-only template.
+if [ ! -f "$PROFILE_DIR/user.js" ]; then
+    mkdir -p "$PROFILE_DIR"
+    install -m 0600 "$TEMPLATE_DIR/user.js" "$PROFILE_DIR/user.js"
+fi
+
+# First launch from the menu also gets a desktop icon; an existing one is left
+# alone so a user can move or delete it.
+if [ -d "$HOME/Desktop" ] && [ ! -e "$HOME/Desktop/librewolf-i2p.desktop" ]; then
+    install -m 0755 /usr/share/applications/librewolf-i2p.desktop \
+        "$HOME/Desktop/librewolf-i2p.desktop"
+fi
+
+if [ -n "$LIBREWOLF" ]; then
+    exec "$LIBREWOLF" --no-remote --profile "$PROFILE_DIR" "$@"
+fi
+exec "$APP_DIR/librewolf" --no-remote --profile "$PROFILE_DIR" "$@"

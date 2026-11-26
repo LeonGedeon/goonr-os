@@ -1,0 +1,303 @@
+/*
+ * GoonR OS Advanced Privacy widget - layout and Material You type scale.
+ * Colours come from palette.json (injected as @define-color before this file).
+ * Keep every literal colour out of this file.
+ */
+
+window {
+    background-color: transparent;
+    font-family: "Roboto", "DejaVu Sans", sans-serif;
+}
+
+.card {
+    background-color: @surface;
+    border: 1px solid alpha(@outline_variant, 0.55);
+    border-radius: 28px;
+    box-shadow: 0 10px 28px alpha(@shadow, 0.22);
+}
+
+/* Header ---------------------------------------------------------------- */
+
+.header-icon {
+    background-color: @primary_container;
+    border-radius: 16px;
+    min-width: 44px;
+    min-height: 44px;
+}
+
+.header-icon image {
+    color: @on_primary_container;
+}
+
+.title {
+    color: @on_surface;
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.status-ok {
+    color: @primary;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.status-warn {
+    color: @on_surface_variant;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.status-error {
+    color: @error;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+/* Stats ----------------------------------------------------------------- */
+
+.stats-card {
+    background-color: @surface_container_low;
+    border-radius: 20px;
+}
+
+.counter {
+    color: @primary;
+    font-size: 44px;
+    font-weight: 700;
+}
+
+.counter-label {
+    color: @on_surface_variant;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.stats-sub {
+    color: @on_surface_variant;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.pill {
+    background-color: @primary_container;
+    border-radius: 9px;
+}
+
+.pill label {
+    color: @on_primary_container;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.spark-bar {
+    background-color: alpha(@primary, 0.30);
+    border-radius: 3px;
+}
+
+.spark-today {
+    background-color: @primary;
+}
+
+/* Toggle rows ----------------------------------------------------------- */
+
+.row-title {
+    color: @on_surface;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.row-sub {
+    color: @on_surface_variant;
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.row-error {
+    color: @error;
+}
+
+.icon-secondary {
+    background-color: @secondary_container;
+    border-radius: 14px;
+    min-width: 40px;
+    min-height: 40px;
+}
+
+.icon-secondary image {
+    color: @on_secondary_container;
+}
+
+.icon-tertiary {
+    background-color: @tertiary_container;
+    border-radius: 14px;
+    min-width: 40px;
+    min-height: 40px;
+}
+
+.icon-tertiary image {
+    color: @on_tertiary_container;
+}
+
+.icon-primary {
+    background-color: @primary_container;
+    border-radius: 14px;
+    min-width: 40px;
+    min-height: 40px;
+}
+
+.icon-primary image {
+    color: @on_primary_container;
+}
+
+.row-text-button {
+    background: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    outline: none;
+}
+
+.row-text-button:hover .row-title {
+    color: @primary;
+}
+
+.row-divider {
+    background-color: alpha(@outline_variant, 0.55);
+    min-height: 1px;
+}
+
+/* Material You switch ---------------------------------------------------
+ * GTK3 switch nodes: switch > trough + slider. The check icon is a small
+ * Gtk.Image overlay positioned over the slider by the Python code.
+ */
+
+switch {
+    min-width: 52px;
+    min-height: 32px;
+    border-radius: 16px;
+    background-color: @surface_container_highest;
+    background-image: none;
+    border: 2px solid @outline;
+    box-shadow: none;
+    margin: 0;
+    padding: 0;
+}
+
+switch:checked {
+    background-color: @primary;
+    border-color: @primary;
+}
+
+switch slider {
+    min-width: 24px;
+    min-height: 24px;
+    border-radius: 12px;
+    background-color: @outline;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    margin: 4px;
+}
+
+switch:checked slider {
+    background-color: @on_primary;
+}
+
+switch:disabled {
+    opacity: 0.55;
+}
+
+.switch-check {
+    color: @on_primary_container;
+}
+
+/* City popover ---------------------------------------------------------- */
+
+popover {
+    background-color: @surface_container_high;
+    border: 1px solid alpha(@outline_variant, 0.7);
+    border-radius: 16px;
+}
+
+popover modelbutton {
+    border-radius: 10px;
+    padding: 8px 12px;
+    color: @on_surface;
+}
+
+popover modelbutton label {
+    color: @on_surface;
+}
+
+popover modelbutton:hover {
+    background-color: @surface_container_highest;
+}
+
+popover modelbutton.city-current,
+popover modelbutton.city-current label {
+    color: @primary;
+    font-weight: 700;
+}
+
+.popover-title {
+    color: @on_surface_variant;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+/* Footer ---------------------------------------------------------------- */
+
+.footer {
+    color: @on_surface_variant;
+    font-size: 10px;
+    font-weight: 600;
+    opacity: 0.65;
+}
+
+/* Resize grip (bottom-right corner) ------------------------------------- */
+
+.resize-grip {
+    border-right: 2px solid alpha(@on_surface_variant, 0.45);
+    border-bottom: 2px solid alpha(@on_surface_variant, 0.45);
+    border-bottom-right-radius: 4px;
+}
+
+/* Right-click menu ------------------------------------------------------ */
+
+menu.widget-menu,
+.widget-menu {
+    background-color: @surface_container_high;
+    color: @on_surface;
+    border: 1px solid alpha(@outline_variant, 0.7);
+    padding: 6px 0;
+}
+
+.widget-menu menuitem {
+    color: @on_surface;
+    padding: 6px 14px;
+}
+
+.widget-menu menuitem label {
+    color: @on_surface;
+}
+
+.widget-menu menuitem:hover {
+    background-color: @surface_container_highest;
+}
+
+.widget-menu menuitem:disabled label {
+    color: @on_surface_variant;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.widget-menu menuitem check,
+.widget-menu menuitem radio {
+    color: @primary;
+}
+
+.widget-menu separator {
+    background-color: alpha(@outline_variant, 0.7);
+    min-height: 1px;
+    margin: 4px 0;
+}

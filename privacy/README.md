@@ -1,13 +1,13 @@
-# Artix privacy USB — encrypted persistent storage
+# GoonR OS privacy USB — encrypted persistent storage
 
-This directory contains the changes that turn the Artix xfce (dinit) live ISO
+This directory contains the changes that turn the GoonR OS xfce (dinit) live ISO
 into a USB privacy system with **full-system persistence on an encrypted LUKS2
 partition**.
 
 ## How it works
 
 - The writable overlay of the live root is placed on an ext4 filesystem inside a
-  LUKS2 container labelled `ARTIX_PERSIST`.
+  LUKS2 container labelled `GOONROS_PERSIST`.
 - At boot the initramfs finds that container (preferably on the same physical
   disk as the live medium), prompts for a passphrase and unlocks it.
 - If the passphrase is skipped or wrong three times, the system boots normally
@@ -35,7 +35,7 @@ These are deliberate changes made before writing the image to a physical stick:
   back to the volatile tmpfs session. Persistent-storage mount failures also
   fall back to tmpfs instead of opening `launch_interactive_shell`.
 - **Stable overlay directory:** `cow_directory` is pinned to `persistent_artix`
-  so a new monthly ISO label (`ARTIX_YYYYMM`) does not make existing data look
+  so a new monthly ISO label (`GOONROS_YYYYMM`) does not make existing data look
   lost. The tradeoff is that an old upper layer can shadow files from a newer
   lower layer; the hook prints a warning when the ISO label changes. Use
   `cow_directory=<name>` to keep overlays side by side.
@@ -78,17 +78,42 @@ These are deliberate changes made before writing the image to a physical stick:
 
 | Path | Purpose |
 |---|---|
-| `initcpio/artix` | Patched Artix initramfs hook (unlock + safe overlay persistence) |
+| `initcpio/artix` | Patched live-root initramfs hook (unlock + safe overlay persistence) |
 | `initcpio/install-artix` | Patched mkinitcpio install hook (cryptsetup, dm-crypt, crypto modules) |
 | `artix_shutdown` | Reference shutdown implementation (no longer installed in initramfs; dinit's shutdown-hook handles teardown) |
 | `vconsole.conf` | Initramfs/runtime keymap (`sk-qwertz`) |
-| `artools-lib.patch` | The only artools change; applied to a temporary copy at build time |
+| `artools-lib.patch` | artools library changes (hook install, userspawn, goonros GRUB theme + EFI label); applied to a temporary copy at build time |
+| `buildiso.patch` | ISO name (`goonros-*`) and volume label (`GOONROS_YYYYMM`); applied to a temporary copy of `/usr/bin/buildiso` |
 | `build-privacy.sh` | Incremental ISO rebuild (bootfs; rootfs/livefs on profile change) + verification |
 | `flash-usb.sh` | Writes the ISO, appends partition 3, creates LUKS2 + ext4 |
 | `tests/` | Flash and QEMU test harness |
 
-`/usr/share/artools/lib` is **not** modified. The build script passes the
-patched temporary copy through `LIBDIR`, which `buildiso` honours.
+`/usr/share/artools/lib` and `/usr/bin/buildiso` are **not** modified. The build
+script passes the patched library copy through `LIBDIR` (which `buildiso`
+honours) and runs the patched `buildiso` copy from `/tmp/opencode`.
+
+## Naming (GoonR OS rebrand)
+
+| What | Value | Where |
+|---|---|---|
+| Display text | `GoonR OS` | os-release, issue, motd, GRUB titles, docs |
+| Lowercase identifier | `goonros` | live user, hostname prefix, ISO filename, mapper |
+| ISO volume label | `GOONROS_YYYYMM` | `buildiso.patch` (`iso_label`) |
+| EFI FAT label | `GOONROS_EFI` | `artools-lib.patch` (`grub.sh`) |
+| LUKS2 label | `GOONROS_PERSIST` | `initcpio/artix` + `flash-usb.sh` + tests |
+| inner ext4 label | `GOONROS_FS` | `flash-usb.sh` + tests (ext4 caps labels at 16 bytes) |
+| GRUB theme dir | `/usr/share/grub/themes/goonros` | `root-overlay`, `variable.cfg`, `grub.sh` |
+
+Deliberately **not** renamed (functional): `artix-*` package names, the
+`hooks/artix` / `install-artix` initramfs hook name, `ARTIX_GNUPG_FD`,
+`/run/artix`, `persistent_artix`, `artixdevice`/`artix_mount_handler`,
+`dm_snap_prefix=artix`, the `[system]`/`[world]`/`[galaxy]`/`[universe]`/
+`[omniverse]` repos and every `artixlinux.org` URL.
+
+> **Existing sticks must be re-flashed** after this rename: a stick created
+> before it carries `ARTIX_PERSIST`/`ARTIX_PERSIST_FS`, which the hook no
+> longer looks for. Override with `persist_label=ARTIX_PERSIST` at boot if the
+> old data must be read, and re-run `privacy/flash-usb.sh` to migrate.
 
 ## Build
 
@@ -109,6 +134,12 @@ makes package/profile edits take effect without a manual clean. Set
 FORCE_FULL=1 SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A \
   /home/leongedeon/artools-workspace/privacy/build-privacy.sh
 ```
+
+Output: `iso/xfce/goonros-xfce-dinit-<YYYYMMDD>-x86_64.iso`, volume label
+`GOONROS_<YYYYMM>`. The build verifies the result itself: the volume id must
+equal the GRUB `label=` argument, `boot/grub/themes/goonros/theme.txt` must be
+inside the ISO, `hooks/artix` in the initramfs must be byte-identical to
+`privacy/initcpio/artix`, and no `/etc/dinit.d` symlink may dangle.
 
 ## Version control
 
@@ -135,9 +166,9 @@ The script:
 7. zeroes the first 256 MiB of p3 (`WIPE_HEAD_MIB=` overrides). This removes a
    stale LUKS header from an older, larger ISO that would otherwise sit in
    plaintext inside the new container;
-8. LUKS2-formats partition 3 (label `ARTIX_PERSIST`, argon2id, 256 MiB memory)
+8. LUKS2-formats partition 3 (label `GOONROS_PERSIST`, argon2id, 256 MiB memory)
    and asks for the passphrase;
-9. creates ext4 (label `ARTIX_PERSIST_FS`) inside it.
+9. creates ext4 (label `GOONROS_FS`) inside it.
 
 At boot, entering the passphrase gives full persistence; pressing Enter or
 failing three times gives a normal volatile live session.
@@ -149,7 +180,7 @@ tests). The file bytes are the passphrase verbatim — no trailing newline.
 
 `cow_directory` is pinned to `persistent_artix`, **not**
 `persistent_${label}`. This keeps data across ISO rebuilds whose label changes
-from `ARTIX_202611` to `ARTIX_202612`, etc.
+from `GOONROS_202611` to `GOONROS_202612`, etc.
 
 The cost is stale-file shadowing: the old upper layer is still layered over the
 new lower layer, so an old binary or config can hide a newer one. The hook
@@ -171,12 +202,12 @@ uses the same file for the running console.
 
 ## Live user, sudo and Tor
 
-- The live session still autologins as `artix` / `artix`, and `wheel` has
+- The live session still autologins as `goonros` / `goonros`, and `wheel` has
   passwordless sudo (stock live behaviour). LUKS is the protection for data at
   rest; once the stick is unlocked, the running session is effectively trusted.
   For a second factor, change the user password on the first persistent boot
   (`passwd`) and disable LightDM autologin
-  (`/etc/lightdm/lightdm.conf`, remove `autologin-user=artix`); both changes
+  (`/etc/lightdm/lightdm.conf`, remove `autologin-user=goonros`); both changes
   persist in the encrypted overlay.
 - The live user can run `privacy-mode` without a password through
   `/etc/sudoers.d/20-privacy` (`%wheel` NOPASSWD for that one binary only), so
@@ -247,21 +278,42 @@ Both browser launchers live in the xfce root overlay.
 
 ### I2P browser (LibreWolf profile)
 
-`/usr/local/bin/i2p-browser`, `/usr/local/share/i2p-browser/user.js` and
-`/usr/share/applications/i2p-browser.desktop`.
+`/usr/local/bin/librewolf-i2p` (menu and desktop entry "LibreWolf (I2P)"),
+`/usr/share/goonr/librewolf-i2p/{user.js,policies.json}`, and
+`/usr/share/applications/librewolf-i2p.desktop`.
 
 - Dedicated writable profile at
-  `${XDG_DATA_HOME:-~/.local/share}/i2p-browser/profile`; `user.js` is
-  reinstalled from the read-only template on every launch, so the network
-  policy is re-applied at each start and cannot be edited away permanently.
+  `${XDG_DATA_HOME:-~/.local/share}/librewolf-i2p/profile`, completely separate
+  from the normal `~/.librewolf` profile. `user.js` is seeded from the
+  read-only template only on first launch (or after a deliberate reset); a
+  later boot never overwrites the user's file, so encrypted persistence works.
+- LibreWolf ignores per-profile `distribution/policies.json`, so the launcher
+  builds a small private application tree in
+  `${XDG_DATA_HOME:-~/.local/share}/librewolf-i2p/app`: the executable is
+  copied (Gecko resolves its application directory from `/proc/self/exe`) and
+  every other entry is a symlink to `/usr/lib/librewolf`. Its own
+  `distribution/policies.json` makes I2P Search the default and only search
+  engine, removes/hides the clearnet engines, sets the homepage and blocks
+  clearnet with `WebsiteFilter` while allowing `.i2p` and loopback. Normal
+  LibreWolf is untouched.
+- I2P Search is the I2P mirror of `i2psearch.com`:
+  `http://6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p/`,
+  searched through
+  `http://6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p/search?q={searchTerms}`
+  (the live page's form is `GET /search` with input `q`). It returns real
+  results through i2pd. Legwork (HTTP 503) and i2pfind (dead since 2011 per
+  stats.i2p, and its b32 returns "Host is down") are not usable.
 - HTTP, HTTPS and FTP use the proxy `127.0.0.1:4444` (i2pd's HTTP proxy).
-  `network.proxy.no_proxies_on=""` plus
-  `network.proxy.allow_hijacking_localhost=true` closes Firefox's loopback
-  bypass; `network.proxy.failover_direct=false` fails requests instead of
-  going direct when the proxy is down.
+  `network.proxy.no_proxies_on="localhost, 127.0.0.1, [::1]"` plus
+  `network.proxy.allow_hijacking_localhost=false` bypasses the proxy only for
+  loopback (the console); `network.proxy.failover_direct=false` fails requests
+  instead of going direct when the proxy is down.
 - HTTP/3 and Alt-Svc, preconnect, DNS prefetch, DoH, WebRTC and geolocation are
-  off; permanent private browsing, no telemetry, blank start page.
-- Refuses to start unless `i2pd` is running and `127.0.0.1:4444` is listening.
+  off; permanent private browsing, no telemetry, no safe-browsing lookups.
+- Refuses to start (zenity error) unless I2P is enabled in
+  `/etc/privacy/privacy.conf` and `i2pd` is running with `127.0.0.1:4444`
+  listening; it tries `privacy-mode apply` first.
+- `/usr/local/bin/i2p-browser` remains as a thin compatibility wrapper.
 - This is deliberately **not** a separate artools profile: `build-privacy.sh`
   hardcodes `PROFILE=xfce`, so a second profile directory would never be built.
   The earlier `iso-profiles/i2p-browser/` stub was removed for that reason; it
@@ -291,17 +343,17 @@ refuses to start instead of falling back to clearnet.
 Earlier build (2026-11-07) on a 2.5 GiB loop image (`/tmp/opencode/testusb.img`),
 flashed by `flash-usb.sh`, then booted in QEMU (`-enable-kvm`, virtio disk,
 serial console) with the ISO kernel/initramfs and the stock cmdline
-`label=ARTIX_202611 overlay=livefs`:
+`label=GOONROS_202611 overlay=livefs`:
 
 | Scenario | Result |
 |---|---|
-| Correct passphrase | `cryptsetup` unlocks `ARTIX_PERSIST`; `/dev/mapper/artix_persist` mounted rw at `/run/artix/cowspace`; overlay upper on the encrypted partition |
+| Correct passphrase | `cryptsetup` unlocks `GOONROS_PERSIST`; `/dev/mapper/goonros_persist` mounted rw at `/run/artix/cowspace`; overlay upper on the encrypted partition |
 | Reboot, correct passphrase | `/root/qemu-persist-marker` still present (`persisted-across-reboot`) |
 | Three wrong passphrases | `Too many failed attempts; booting without persistent storage.` → tmpfs cowspace (256M), marker invisible, system boots |
 | Enter (empty passphrase) | `No passphrase entered; booting without persistent storage.` → tmpfs cowspace, marker invisible |
 
 The flash test also verified: partition 3 appended at sector 3409920 (after the
-ISO), LUKS2 label `ARTIX_PERSIST`, ext4 label `ARTIX_PERSIST_FS`, and a marker
+ISO), LUKS2 label `GOONROS_PERSIST`, ext4 label `GOONROS_FS`, and a marker
 file surviving close/re-open.
 
 ### Hardened rebuild (2026-11-07 21:46)
@@ -337,7 +389,7 @@ SHA-256 `e4622f9d4150c25e76102e4f86d403e2e34bbb563912b31da55d779820d4190f`.
   marker survives a reboot; ext2 with the same label is refused and the system
   falls back to tmpfs with no marker.
 - Graphical boot in QEMU (stock cmdline, no `console=` override, bochs-display
-  KMS): lightdm autologins `artix` and the X session is live at ~10 s.
+  KMS): lightdm autologins `goonros` and the X session is live at ~10 s.
   `Ctrl+Alt+F2` shows a text VT (3 colours) and `Ctrl+Alt+F7` returns to the
   graphical session, which proves an X server owns VT7.
 
@@ -346,7 +398,7 @@ SHA-256 `e4622f9d4150c25e76102e4f86d403e2e34bbb563912b31da55d779820d4190f`.
 Flashed with `flash-usb.sh`, booted in QEMU as a raw disk, unlocked, wrote
 `/root/shutdown-marker`, normal XFCE poweroff, then checked from the host:
 
-- Hook engaged: `persistent_artix/` with `iso_label` = `ARTIX_202611`;
+- Hook engaged: `persistent_artix/` with `iso_label` = `GOONROS_202611`;
   `Last mounted on: /run/artix/cowspace`.
 - Marker `ok` present after poweroff and one rw mount (journal replay).
 - Poweroff is **not** a clean unmount: `needs_recovery` and `orphan_present`
@@ -359,7 +411,7 @@ Flashed with `flash-usb.sh`, booted in QEMU as a raw disk, unlocked, wrote
 
 ### Privacy net system mode (2026-11-09 00:36)
 
-ISO `artix-xfce-dinit-20261109-x86_64.iso`, SHA-256
+ISO `goonros-xfce-dinit-20261109-x86_64.iso`, SHA-256
 `45b3c7a52af0736d41d3f26036bb23fe5bcae426ba144efd88eb76dd6bd6e2d8`.
 `python3 privacy/tests/qemu-privacy-test.py` boots it with `TOR_MODE=system`
 from the first second and passes end to end:
@@ -407,6 +459,6 @@ Harness: `privacy/tests/test-flash.sh`, `privacy/tests/qemu-test.py`,
 - The LUKS passphrase is **not** stored anywhere. Losing it means losing the
   persisted data (the live ISO still boots).
 - Because the overlay upper lives on the encrypted partition, the whole session
-  (installed packages, `/etc`, `/home/artix`, …) persists.
-- The ISO's built-in `label=ARTIX_YYYYMM` and `overlay=livefs` arguments are
+  (installed packages, `/etc`, `/home/goonros`, …) persists.
+- The ISO's built-in `label=GOONROS_YYYYMM` and `overlay=livefs` arguments are
   unchanged.

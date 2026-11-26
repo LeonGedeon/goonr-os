@@ -2,14 +2,14 @@
 
 ## What this is
 
-An Artix Linux **xfce + dinit** live ISO (built with `artools`/`buildiso`) turned
+A **GoonR OS** (Arch-family) **xfce + dinit** live ISO (built with `artools`/`buildiso`) turned
 into a USB privacy system:
 
-- full-system persistence on a LUKS2-encrypted partition (`ARTIX_PERSIST`),
+- full-system persistence on a LUKS2-encrypted partition (`GOONROS_PERSIST`),
   mounted as the overlay upperdir; no passphrase → volatile RAM session;
 - Tor (`tor-dinit`) and I2P (`i2pd`) with an optional nftables "system mode"
   that transparently forces TCP/DNS through Tor;
-- a patched Artix initramfs hook that unlocks the encrypted overlay at boot.
+- a patched live-root initramfs hook that unlocks the encrypted overlay at boot.
 
 Upstream repository: `/home/leongedeon/artools-workspace` (this repo).
 
@@ -17,7 +17,7 @@ Upstream repository: `/home/leongedeon/artools-workspace` (this repo).
 
 | Path | Contents |
 |---|---|
-| `privacy/` | Everything bespoke: initramfs hook (`initcpio/artix`, `initcpio/install-artix`), `artools-lib.patch`, build/flash scripts, `vconsole.conf`, tests |
+| `privacy/` | Everything bespoke: initramfs hook (`initcpio/artix`, `initcpio/install-artix`), `artools-lib.patch`, `buildiso.patch`, build/flash scripts, `vconsole.conf`, tests |
 | `privacy/build-privacy.sh` | Canonical ISO builder (incremental; verifies the result) |
 | `privacy/flash-usb.sh` | Writes ISO to USB, appends p3, LUKS2 + ext4 |
 | `privacy/tests/` | Flash and QEMU harness (see `privacy/tests/README.md`) |
@@ -34,12 +34,24 @@ Key runtime files installed from `iso-profiles/xfce/root-overlay/`:
 
 The two browser launchers also come from the same overlay:
 
-- `/usr/local/bin/i2p-browser` starts LibreWolf with a writable per-user
-  profile seeded from `/usr/local/share/i2p-browser/user.js` on every launch.
-  All traffic goes to i2pd's HTTP proxy `127.0.0.1:4444`; loopback bypass,
-  direct fallback, HTTP/3, WebRTC and DNS prefetch are disabled, and the
-  launcher refuses to start unless i2pd and its `:4444` listener are up. Menu
-  entry: `/usr/share/applications/i2p-browser.desktop`.
+- `/usr/local/bin/librewolf-i2p` (menu/desktop name "LibreWolf (I2P)")
+  starts LibreWolf with an isolated profile at
+  `${XDG_DATA_HOME:-~/.local/share}/librewolf-i2p/profile`, seeded from
+  `/usr/share/goonr/librewolf-i2p/user.js` only when the profile has no
+  `user.js`, so persistence is never overwritten. Since LibreWolf ignores
+  per-profile policies, the launcher builds a private app tree in
+  `~/.local/share/librewolf-i2p/app`: a copy of the executable plus symlinks
+  to `/usr/lib/librewolf`, with its own `distribution/policies.json`
+  (I2P Search default/only search engine, clearnet engine removal, homepage and
+  WebsiteFilter). All traffic goes to i2pd's HTTP proxy `127.0.0.1:4444`;
+  loopback bypass except `127.0.0.1:7070`, direct fallback, HTTP/3, WebRTC
+  and DNS prefetch are disabled, and the launcher refuses to start unless I2P
+  is enabled and i2pd's `:4444` listener is up. The default/only engine is
+  I2P Search at `6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p`
+  (`/search?q=`). Legwork and i2pfind are currently dead; i2pfind's jump and
+  b32 checks return "host is down". `/usr/local/bin/i2p-browser` is a
+  compatibility wrapper. Menu entry:
+  `/usr/share/applications/librewolf-i2p.desktop`.
 - `/usr/local/bin/torbrowser-privacy` starts the bundle that
   `torbrowser-launcher` 0.3.9 installs **per user** at
   `~/.local/share/torbrowser/tbb/x86_64/tor-browser/start-tor-browser.desktop`
@@ -52,7 +64,7 @@ The two browser launchers also come from the same overlay:
 
 ## Commands
 
-Build (must run as **root** on an Artix host with artools installed):
+Build (must run as **root** on an Arch-family host with artools installed):
 
 ```bash
 SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A privacy/build-privacy.sh
@@ -87,8 +99,8 @@ the tests are Python/bash harnesses driven by QEMU.
 
 ## Persistence design (the parts that bite)
 
-- Labels: LUKS2 `ARTIX_PERSIST`, ext4 `ARTIX_PERSIST_FS`, mapper
-  `artix_persist`; overlay lives at `/run/artix/cowspace`, upperdir
+- Labels: LUKS2 `GOONROS_PERSIST`, ext4 `GOONROS_FS`, mapper
+  `goonros_persist`; overlay lives at `/run/artix/cowspace`, upperdir
   `persistent_artix/overlayfs/upper`.
 - `cow_directory` is pinned to `persistent_artix` (not `persistent_${label}`)
   so monthly ISO rebuilds keep data. Tradeoff: old upper layers shadow newer
@@ -144,7 +156,7 @@ the tests are Python/bash harnesses driven by QEMU.
   in plaintext inside the new container.
 - dinit-only image: no openrc/runit/s6 packages, no Calamares, no gremlins or
   chaotic-aur repositories. Keep it that way in `profile.yaml`.
-- The live user is `artix`/`artix` with passwordless sudo (stock live
+- The live user is `goonros`/`goonros` with passwordless sudo (stock live
   behaviour). On a first persistent boot, `passwd` + disabling LightDM
   autologin are the suggested hardening steps; `privacy-mode` alone is allowed
   passwordless via `/etc/sudoers.d/20-privacy` (mode 0440, validate with

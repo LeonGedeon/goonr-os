@@ -1,6 +1,6 @@
 GRUB_DEFAULT="0"
 GRUB_TIMEOUT="3"
-GRUB_DISTRIBUTOR="Artix"
+GRUB_DISTRIBUTOR="GoonR OS"
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
 GRUB_CMDLINE_LINUX="net.ifnames=0"
 
@@ -40,7 +40,7 @@ export GRUB_COLOR_HIGHLIGHT="light-cyan/blue"
 
 # Uncomment one of them for the gfx desired, a image background or a gfxtheme
 #GRUB_BACKGROUND="/path/to/wallpaper"
-GRUB_THEME="/usr/share/grub/themes/artix/theme.txt"
+GRUB_THEME="/usr/share/grub/themes/goonros/theme.txt"
 
 # Uncomment to get a beep at GRUB start
 #GRUB_INIT_TUNE="480 440 1"

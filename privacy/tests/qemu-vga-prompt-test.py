@@ -9,7 +9,7 @@ On a PC whose 16550A has no connector, writes go into the void and the
 ``read`` blocks forever: GRUB disappears and nothing ever happens on screen.
 
 This test has two phases, both on a throw-away image built from the ISO with a
-LUKS2 ``ARTIX_PERSIST`` partition appended (same layout as the real stick):
+LUKS2 ``GOONROS_PERSIST`` partition appended (same layout as the real stick):
 
   REPRO  boots the ISO kernel with the OLD cmdline (serial only) and a serial
          port that is present but never answers (``-serial file:``), i.e. the
@@ -83,7 +83,7 @@ def find_iso():
     found = [p for p in
              (os.path.join(WORKSPACE, "iso", "xfce", f)
               for f in os.listdir(os.path.join(WORKSPACE, "iso", "xfce"))
-              if f.startswith("artix-xfce-dinit-") and f.endswith(".iso"))]
+              if f.startswith("goonros-xfce-dinit-") and f.endswith(".iso"))]
     if not found:
         fail("no ISO under iso/xfce/; set ISO=...")
     return max(found, key=os.path.getmtime)
@@ -158,13 +158,13 @@ def build_image(iso):
         run("dd", "if=/dev/zero", f"of={part}", "bs=1M", "count=256",
             "conv=fsync", "status=none")
         run("cryptsetup", "luksFormat", "--type", "luks2",
-            "--label", "ARTIX_PERSIST", "--cipher", "aes-xts-plain64",
+            "--label", "GOONROS_PERSIST", "--cipher", "aes-xts-plain64",
             "--key-size", "512", "--hash", "sha512", "--pbkdf", "argon2id",
             "--pbkdf-memory", "262144", "--iter-time", "2000",
             "--key-file", KEY_FILE, part)
         run("cryptsetup", "open", "--key-file", KEY_FILE, part, "vga_setup")
         try:
-            run("mkfs.ext4", "-q", "-L", "ARTIX_PERSIST_FS", "-m", "1",
+            run("mkfs.ext4", "-q", "-L", "GOONROS_FS", "-m", "1",
                 "-E", "lazy_itable_init=0,lazy_journal_init=0",
                 "/dev/mapper/vga_setup")
         finally:

@@ -7,7 +7,7 @@ IMG=$TMPFS/testusb.img
 KEY=/tmp/opencode/luks-test.key
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WORKSPACE=$(cd "$HERE/../.." && pwd)
-ISO=${ISO:-$(ls -1t "${WORKSPACE}"/iso/xfce/artix-xfce-dinit-*-x86_64.iso 2>/dev/null | head -n1 || true)}
+ISO=${ISO:-$(ls -1t "${WORKSPACE}"/iso/xfce/goonros-xfce-dinit-*-x86_64.iso 2>/dev/null | head -n1 || true)}
 FLASH=${WORKSPACE}/privacy/flash-usb.sh
 
 [[ -n ${ISO:-} && -f $ISO ]] || { echo "ERROR: no ISO found (set ISO=...)" >&2; exit 1; }

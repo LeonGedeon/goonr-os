@@ -44,7 +44,7 @@ def find_iso():
         return iso
     found = sorted(
         glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
-                               "artix-xfce-dinit-*-x86_64.iso")),
+                               "goonros-xfce-dinit-*-x86_64.iso")),
         key=os.path.getmtime, reverse=True,
     )
     if not found:
@@ -62,7 +62,7 @@ def iso_label(iso):
             return out
     except Exception:
         pass
-    return os.environ.get("ISO_LABEL", "ARTIX_202611")
+    return os.environ.get("ISO_LABEL", "GOONROS_202611")
 
 
 def prepare_boot_files(iso):
@@ -104,7 +104,7 @@ def build_image(path, iso, fstype):
     )
     blocks = P3_SIZE // 4096
     subprocess.check_call([
-        "mke2fs", "-q", "-F", "-t", fstype, "-L", "ARTIX_PERSIST",
+        "mke2fs", "-q", "-F", "-t", fstype, "-L", "GOONROS_PERSIST",
         "-E", f"offset={start * 512}", path, str(blocks),
     ])
     print(f"built {path} ({fstype}, p3 at sector {start})")

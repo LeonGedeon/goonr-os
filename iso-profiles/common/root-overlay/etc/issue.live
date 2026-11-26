@@ -1,9 +1,9 @@
 
-[?25h[?7hArtix Live ISO (\l) - \s-\r \m
+[?25h[?7hGoonR OS Live ISO (\l) - \s-\r \m
 
-         # Welcome to Artix #
+        # Welcome to GoonR OS #
 
 login for the live environment:
-    user     'artix'
-    password 'artix'
+    user     'goonros'
+    password 'goonros'
 

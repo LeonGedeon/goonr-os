@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Advanced Privacy
+GenericName=Privacy Controls
+Comment=Block trackers, fake your location, and hide your IP
+Exec=/usr/local/bin/goonr-privacy-widget
+Icon=security-high
+Terminal=false
+Categories=Settings;
+Keywords=privacy;security;tracker;ads;tor;location;geolocation;
+StartupNotify=false
+StartupWMClass=goonr-privacy-widget
+OnlyShowIn=XFCE;

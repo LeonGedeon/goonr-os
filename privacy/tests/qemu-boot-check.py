@@ -7,7 +7,7 @@ import sys
 import time
 
 PASS = os.environ.get("PASS", "testpass123")
-LABEL = os.environ.get("ISO_LABEL", "ARTIX_202611")
+LABEL = os.environ.get("ISO_LABEL", "GOONROS_202611")
 CMD = [
     "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "3072",
     "-smp", "4", "-display", "none", "-monitor", "none", "-serial", "stdio",

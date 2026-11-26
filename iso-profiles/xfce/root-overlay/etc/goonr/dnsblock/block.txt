@@ -1,0 +1,3 @@
+# Extra domains to block, one per line (subdomains included), in addition to
+# /usr/share/goonr/dnsblock/blocklist.txt.
+# Restart the blocker after editing:  sudo dinitctl restart goonr-dnsblock

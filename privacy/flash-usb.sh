@@ -1,5 +1,5 @@
 #!/bin/bash
-# Flash the Artix privacy ISO to a USB stick, append an encrypted
+# Flash the GoonR OS privacy ISO to a USB stick, append an encrypted
 # persistence partition, and format it.
 #
 #   sudo ./flash-usb.sh /dev/sdX
@@ -11,9 +11,11 @@ set -euo pipefail
 
 WORKSPACE=/home/leongedeon/artools-workspace
 ISO_DIR=${WORKSPACE}/iso/xfce
-PERSIST_LABEL=${PERSIST_LABEL:-ARTIX_PERSIST}
-PERSIST_FS_LABEL=${PERSIST_FS_LABEL:-${PERSIST_LABEL}_FS}
-MAPPER=${MAPPER:-artix_persist}
+PERSIST_LABEL=${PERSIST_LABEL:-GOONROS_PERSIST}
+# ext4 labels are limited to 16 bytes, so the filesystem label is fixed
+# instead of derived from PERSIST_LABEL (GOONROS_PERSIST_FS would not fit).
+PERSIST_FS_LABEL=${PERSIST_FS_LABEL:-GOONROS_FS}
+MAPPER=${MAPPER:-goonros_persist}
 # Optional key file for unattended testing. Its bytes are used verbatim as the
 # passphrase, so do not add a trailing newline. Real use should prompt instead.
 LUKS_KEYFILE=${LUKS_KEYFILE:-}
@@ -25,7 +27,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 DEV=$1
 [[ -b $DEV ]] || die "$DEV is not a block device"
 
-ISO=${ISO:-$(ls -1t "${ISO_DIR}"/artix-xfce-dinit-*-x86_64.iso 2>/dev/null | head -n1 || true)}
+ISO=${ISO:-$(ls -1t "${ISO_DIR}"/goonros-xfce-dinit-*-x86_64.iso 2>/dev/null | head -n1 || true)}
 [[ -n ${ISO:-} && -f $ISO ]] || die "no ISO found in $ISO_DIR (set ISO=/path/to.iso)"
 
 [[ $(lsblk -dno TYPE "$DEV") =~ ^(disk|loop)$ ]] || \

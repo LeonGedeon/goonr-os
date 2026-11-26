@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GoonR LibreWolf privacy prefs
+Comment=Link LibreWolf to the privacy-mode geolocation and DNS prefs
+Exec=/usr/local/bin/goonr-librewolf-links
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-Phase=Initialization

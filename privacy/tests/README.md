@@ -42,7 +42,7 @@ python3 privacy/tests/qemu-plain-test.py build write verify reject
 ```
 
 This creates disk-backed images in `/var/tmp/opencode/persist-plain` (ISO bytes
-plus an appended p3; `ext4.img` and `ext2.img`, both labelled `ARTIX_PERSIST`)
+plus an appended p3; `ext4.img` and `ext2.img`, both labelled `GOONROS_PERSIST`)
 and boots the ISO kernel/initramfs with `init=/bin/sh`. It needs no root, loop
 devices or LUKS mapper. It verifies:
 
@@ -62,7 +62,7 @@ python3 privacy/tests/qemu-privacy-test.py
 Boots the ISO with `init=/bin/sh`, writes `TOR_MODE=system` into
 `/etc/privacy/privacy.conf`, adds a serial getty on ttyS0 (agettty 115200) and
 execs dinit, so `privacy-net` applies the firewall before `connmand` — the real
-boot path. Then it logs in as `artix`/`artix` over ttyS0 and checks:
+boot path. Then it logs in as `goonros`/`goonros` over ttyS0 and checks:
 
 - `privacy-net` applied system mode at boot and logged it;
 - the `inet privacy` table exists, tor listens only on loopback
@@ -84,7 +84,7 @@ boot path. Then it logs in as `artix`/`artix` over ttyS0 and checks:
   0644, `/etc/sudoers.d/20-privacy` 0440 and valid per `visudo -c`.
 
 No root, loop devices or persistence partition needed. Kernel/initramfs are
-extracted from the newest `iso/xfce/artix-xfce-dinit-*.iso` into
+extracted from the newest `iso/xfce/goonros-xfce-dinit-*.iso` into
 `/tmp/opencode/privacy-test/`; set `ISO=` to pick another image. The full
 serial transcript is written to `/tmp/opencode/privacy-test.log`.
 
@@ -98,19 +98,28 @@ Boots the ISO with the default `TOR_MODE=browsers` / `I2P=on` config and the
 normal dinit path, then:
 
 - waits for i2pd and its `127.0.0.1:4444` HTTP proxy;
-- starts the real LibreWolf headless with `i2p-browser --headless --screenshot`,
-  proving the launcher and the I2P profile work, and checks that `user.js` was
-  reinstalled in `~/.local/share/i2p-browser/profile`;
+- starts the real LibreWolf headless with
+  `librewolf-i2p --headless --screenshot`, proving the launcher, the private
+  app tree and the I2P profile work; checks that `user.js` was seeded in
+  `~/.local/share/librewolf-i2p/profile` and that a later launch preserves a
+  user edit instead of overwriting it;
 - checks the profile pins HTTP/HTTPS to `127.0.0.1:4444`, clears
-  `no_proxies_on`, disables direct fallback, HTTP/3, WebRTC and DNS prefetch;
+  `no_proxies_on`, disables direct fallback, HTTP/3, WebRTC and DNS prefetch,
+  and that the app-tree policies name I2P Search, use `/search?q=` and block
+  clearnet;
+- renders I2P Search in the real app tree with a fresh profile and a
+  headless screenshot, then requests it directly through the proxy and checks
+  for result blocks; the fresh profile avoids the stale lock left by the
+  timed-out clearnet check. An upstream outage is reported but does not fail
+  the suite, because the destination is outside our control;
 - runs `torbrowser-privacy` against a stub at the exact per-user path used by
   `torbrowser-launcher` 0.3.9
   (`~/.local/share/torbrowser/tbb/<arch>/tor-browser/start-tor-browser.desktop`);
   in `system` mode it must export `TOR_SKIP_LAUNCH=1` and
   `TOR_SOCKS_HOST/PORT=127.0.0.1/9050`;
 - removes the stub and checks the fallback to `torbrowser-launcher`;
-- switches to system mode and checks that `i2p-browser` refuses to start when
-  i2pd is stopped.
+- switches to system mode and checks that `librewolf-i2p` refuses to start
+  when i2pd is stopped.
 
 The actual Tor Browser bundle is not downloaded by the test (that is
 `torbrowser-launcher`'s first-run job), so the Tor side uses a stub that records
@@ -123,7 +132,7 @@ its arguments and environment.  LibreWolf is launched for real.  Transcript:
 sudo privacy/tests/qemu-vga-prompt-test.py
 ```
 
-Two phases on one throw-away image (ISO + LUKS2 `ARTIX_PERSIST` p3, as the real
+Two phases on one throw-away image (ISO + LUKS2 `GOONROS_PERSIST` p3, as the real
 stick):
 
 - **REPRO** boots the ISO kernel with the cmdline that was on the flashed stick
@@ -183,3 +192,32 @@ is not installed in the initramfs (see `../README.md`), so dinit's
 run `dumpe2fs -h` on the unlocked p3, then mount it rw once, unmount it and
 run `e2fsck -fn`; it must come back clean. If a real shutdown leaves the
 mapper busy or the marker missing, capture the console log.
+
+## Advanced Privacy widget backends, unprivileged
+
+```bash
+python3 privacy/tests/qemu-widget-test.py
+```
+
+Same boot method as the privacy-net test, but the config is edited to
+`TRACKER_BLOCK=on GEO=on GEO_CITY=zurich` before dinit starts, so
+`privacy-net` has to start `goonr-dnsblock` and write the fake-location files
+on the real boot path. Every check is an assertion and the run ends with
+`>>> WIDGET TEST PASSED <<<` or `FAILED`:
+
+- W1 `dnsblock: running` and the `inet goonr_dnsblock` table after boot;
+- W2 `example.com` resolves, `doubleclick.net` and its subdomains do not;
+- W3 `/var/lib/goonr/dnsblock/state.json` counts the blocks per program;
+- W4 `/etc/goonr/librewolf-geo.cfg` and `/etc/geolocation` carry Zurich,
+  DoH is locked off, and the session autostart linked `~/.librewolf/librewolf.overrides.cfg`;
+- W5 geoclue is installed with only the static source enabled;
+- W6 the widget's `RealBackend` (run as `goonros`, via `sudo -n`) reads
+  tracker on / dnsblock running / Zurich / a non-zero counter;
+- W7 `TOR_MODE=system` with the blocker: `"IsTor":true`, trackers still
+  blocked, both nft tables present;
+- W8 `GEO=off` deletes `/etc/geolocation` and disables geolocation;
+- W9 `TRACKER_BLOCK=off` stops the blocker, removes the redirect and the DoH
+  lock, and tracker names resolve again;
+- W10 file modes.
+
+Log: `/tmp/opencode/widget-test.log`.

@@ -1,0 +1,60 @@
+{
+    "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+
+    // GoonR OS system banner.
+    //
+    // Installed twice on purpose:
+    //   /etc/xdg/fastfetch/config.jsonc          system default (fastfetch
+    //                                            searches this path, see
+    //                                            `fastfetch --list-config-paths`)
+    //   /etc/skel/.config/fastfetch/config.jsonc copied into every new user's
+    //                                            home by `useradd -m`, which is
+    //                                            how the live user gets it.
+    // Keep the two files byte-identical.
+    "logo": {
+        // `file` = text logo with $1..$9 colour placeholders. The console
+        // banner (/etc/issue) cannot be reused verbatim: fastfetch counts ANSI
+        // escapes as printable width, which makes the info column ragged.
+        "type": "file",
+        "source": "/usr/share/goonros/logo.txt",
+        // $1 droplet (bright white), $2 inner glow ring, $3 outer glow ring
+        "color": {
+            "1": "97",
+            "2": "37",
+            "3": "90"
+        },
+        "padding": {
+            "left": 2,
+            "right": 3
+        }
+    },
+    "display": {
+        "separator": ": "
+    },
+    "modules": [
+        "title",
+        "separator",
+        "os",
+        "kernel",
+        "uptime",
+        "packages",
+        "shell",
+        "de",
+        "cpu",
+        "memory",
+        // only the live root: without "folders" fastfetch also lists the
+        // read-only ISO mount (/run/artix/bootmnt) as a "100% full" disk
+        {
+            "type": "disk",
+            "folders": "/"
+        },
+        // TOR_MODE / I2P from the privacy net config
+        {
+            "type": "command",
+            "key": "Privacy",
+            "text": "awk -F= '/^TOR_MODE=/ {t=$2} /^I2P=/ {i=$2} END {if (t==\"\") t=\"unset\"; if (i==\"\") i=\"unset\"; printf \"Tor %s | I2P %s\", t, i}' /etc/privacy/privacy.conf 2>/dev/null"
+        },
+        "break",
+        "colors"
+    ]
+}

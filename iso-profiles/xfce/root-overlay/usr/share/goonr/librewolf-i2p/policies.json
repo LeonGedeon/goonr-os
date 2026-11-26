@@ -1,0 +1,73 @@
+{
+  "policies": {
+    "AppUpdateURL": "https://localhost",
+    "DisableAppUpdate": true,
+    "DisableTelemetry": true,
+    "DisableFirefoxStudies": true,
+    "DisableFeedbackCommands": true,
+    "DisablePocket": true,
+    "DisableProfileImport": true,
+    "NoDefaultBookmarks": true,
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "SearchEngines": {
+      "PreventInstalls": true,
+      "Remove": [
+        "DuckDuckGo No-AI",
+        "DuckDuckGo",
+        "DuckDuckGo Lite",
+        "Mojeek",
+        "Startpage",
+        "Wikipedia (en)",
+        "Wikipedia (sk)",
+        "Wikipédia (sk)",
+        "Wikipédia (en)",
+        "Google",
+        "Bing",
+        "Amazon.com",
+        "eBay",
+        "Twitter",
+        "Perplexity",
+        "Brave",
+        "Ecosia",
+        "Qwant"
+      ],
+      "Add": [
+        {
+          "Name": "I2P Search",
+          "Description": "I2P search engine (i2psearch.com mirror)",
+          "Method": "GET",
+          "URLTemplate": "http://6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p/search?q={searchTerms}",
+          "IconURL": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzMiIgaGVpZ2h0PSIzMiI+PGNpcmNsZSBjeD0iMTYiIGN5PSIxNiIgcj0iMTQiIGZpbGw9IiM2YzNiYzIiLz48L3N2Zz4="
+        }
+      ],
+      "Default": "I2P Search"
+    },
+    "Homepage": {
+      "URL": "http://6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p/",
+      "Locked": true,
+      "StartPage": "homepage"
+    },
+    "ExtensionSettings": {
+      "{73a6fe31-595d-460b-a920-fcc0f8843232}": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///usr/share/goonr/librewolf-i2p/noscript.xpi",
+        "private_browsing": true
+      }
+    },
+    "WebsiteFilter": {
+      "Block": [
+        "http://*/*",
+        "https://*/*",
+        "ftp://*/*"
+      ],
+      "Exceptions": [
+        "http://*.i2p/*",
+        "https://*.i2p/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*",
+        "http://[::1]/*"
+      ]
+    }
+  }
+}

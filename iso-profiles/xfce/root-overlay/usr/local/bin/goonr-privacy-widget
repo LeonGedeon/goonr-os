@@ -1,0 +1,1348 @@
+#!/usr/bin/env python3
+"""GoonR OS "Advanced Privacy" desktop widget.
+
+A small GTK3 + Material You card that sits on the XFCE desktop.  It mirrors
+the three controls of the /e/ OS Advanced Privacy widget without copying its
+artwork:
+
+  * Block app trackers and ads  -> local DNS blocker (real counter)
+  * Fake geolocation            -> browser policy / refusal
+  * Hide IP address             -> privacy-mode TOR_MODE=system
+
+The widget never invents state.  In real mode every toggle is confirmed by
+reading back `privacy-mode status` / `privacy-mode get`; a failed apply is
+reverted and shown as an error.
+
+The card can be dragged anywhere with the left mouse button, resized from
+its edges or the grip in the bottom-right corner, and right-clicked for a
+menu: colour palette (Blue / White / Grey), lock, reset, hide.  Position,
+size, palette and lock are saved to $XDG_CONFIG_HOME/goonr/privacy-widget.json.
+
+Development / screenshots: run with GOONR_WIDGET_MOCK=1 so nothing on the
+host is touched (no config is written unless GOONR_WIDGET_CONFIG is set).
+GOONR_WIDGET_THEME=light|dark forces a palette variant and
+GOONR_WIDGET_PALETTE=<name> forces a palette.
+
+No pycairo is available in the ISO, so the M3 switch is a styled Gtk.Switch
+with a check-image overlay and the sparkline is a row of CSS boxes.
+"""
+
+import json
+import os
+import random
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Pango", "1.0")
+
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
+
+APP_ID = "org.goonros.PrivacyWidget"
+DEFAULT_ASSETS = "/usr/share/goonr/widget"
+PRIVACY_MODE = "/usr/local/bin/privacy-mode"
+STATE_FILE = "/var/lib/goonr/dnsblock/state.json"
+# Links ~/.librewolf/librewolf.overrides.cfg to the privacy-mode prefs.
+LIBREWOLF_LINKS = "/usr/local/bin/goonr-librewolf-links"
+SUDO = "/usr/bin/sudo" if os.path.exists("/usr/bin/sudo") else "sudo"
+
+MOCK = os.environ.get("GOONR_WIDGET_MOCK") == "1"
+ASSETS = os.environ.get("GOONR_WIDGET_ASSETS", DEFAULT_ASSETS)
+CITIES_FILE = os.environ.get(
+    "GOONR_GEOLOCATION_CITIES",
+    os.path.join(os.path.dirname(ASSETS), "geolocation", "cities.json"),
+)
+
+WINDOW_WIDTH = 404
+WINDOW_HEIGHT = 500
+# Pointer distance from the window edge that starts a resize.  The card has a
+# 12 px transparent margin, so this is the margin plus a few px of the card.
+RESIZE_EDGE = 16
+
+
+def config_path():
+    explicit = os.environ.get("GOONR_WIDGET_CONFIG")
+    if explicit:
+        return explicit
+    if MOCK:
+        return None
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+        os.path.expanduser("~"), ".config")
+    return os.path.join(base, "goonr", "privacy-widget.json")
+
+
+class Config:
+    """Small JSON settings file.  Never fatal: a broken file is ignored."""
+
+    def __init__(self, path):
+        self.path = path
+        self.data = {}
+        if path:
+            try:
+                data = load_json(path)
+                if isinstance(data, dict):
+                    self.data = data
+            except Exception:
+                pass
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, **changes):
+        self.data.update(changes)
+        self.save()
+
+    def drop(self, *keys):
+        for key in keys:
+            self.data.pop(key, None)
+        self.save()
+
+    def save(self):
+        if not self.path:
+            return
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(self.data, handle, indent=2)
+            os.replace(tmp, self.path)
+        except Exception as exc:
+            sys.stderr.write("goonr-privacy-widget: cannot save {}: {}\n"
+                             .format(self.path, exc))
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def is_dark_theme():
+    forced = os.environ.get("GOONR_WIDGET_THEME", "").lower()
+    if forced in ("light", "dark"):
+        return forced == "dark"
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return False
+    if settings.get_property("gtk-application-prefer-dark-theme"):
+        return True
+    name = (settings.get_property("gtk-theme-name") or "").lower()
+    return "dark" in name
+
+
+def ensure_librewolf_overrides():
+    """Homes from before the autostart helper existed get their link here."""
+    try:
+        subprocess.run([LIBREWOLF_LINKS], timeout=10,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+
+def vspace(px):
+    box = Gtk.Box()
+    box.set_size_request(-1, px)
+    return box
+
+
+def hspace(px):
+    box = Gtk.Box()
+    box.set_size_request(px, -1)
+    return box
+
+
+# ---------------------------------------------------------------------------
+# backends
+# ---------------------------------------------------------------------------
+
+class Backend(GObject.GObject):
+    """Common interface.  `state` is the only thing the UI reads."""
+
+    __gsignals__ = {
+        "state-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+    }
+
+    def __init__(self, cities):
+        super().__init__()
+        self.cities = cities
+        self.state = {
+            "tor_mode": "browsers",
+            "firewall": "none",
+            "tor": "stopped",
+            "tracker": "off",
+            "dnsblock": "stopped",
+            "geo": "off",
+            "geo_city": "random",
+            "geo_city_name": "a random city",
+            "blocked_today": 0,
+            "apps_today": 0,
+            "history": [],
+            "errors": [],
+            "error_key": None,
+        }
+
+    def city_name(self, key):
+        for city in self.cities:
+            if city["key"] == key:
+                return city["name"]
+        return "a random city"
+
+    def refresh(self):
+        pass
+
+    def set_toggle(self, key, value):
+        pass
+
+    def set_city(self, key):
+        pass
+
+    def _publish(self, **changes):
+        self.state.update(changes)
+        GLib.idle_add(self._emit)
+
+    def _emit(self):
+        self.emit("state-changed")
+        return False
+
+
+class MockBackend(Backend):
+    """In-memory backend for UI work and screenshots.  Never touches the host."""
+
+    def __init__(self, cities):
+        super().__init__(cities)
+        forced = os.environ.get("GOONR_WIDGET_MOCK_CITY", "reykjavik")
+        if forced == "random":
+            forced = random.choice(cities)["key"]
+        self.state.update({
+            "tor_mode": "system",
+            "firewall": "active",
+            "tor": "running",
+            "tracker": "on",
+            "dnsblock": "running",
+            "geo": "on",
+            "geo_city": forced,
+            "geo_city_name": self.city_name(forced),
+            "blocked_today": 1284,
+            "apps_today": 12,
+            "history": [820, 1040, 760, 1310, 990, 1120, 1284],
+        })
+        # Optional demo of the "some protections are off" state.
+        for key in os.environ.get("GOONR_WIDGET_MOCK_OFF", "").split(","):
+            key = key.strip()
+            if key == "ip":
+                self.state.update(tor_mode="browsers", firewall="none")
+            elif key == "tracker":
+                self.state.update(tracker="off", dnsblock="stopped")
+            elif key == "geo":
+                self.state.update(geo="off")
+
+    def set_toggle(self, key, value):
+        def apply():
+            if key == "ip":
+                if value:
+                    self._publish(tor_mode="system", firewall="active",
+                                  tor="running")
+                else:
+                    self._publish(tor_mode="browsers", firewall="none")
+            elif key == "tracker":
+                self._publish(tracker="on" if value else "off",
+                              dnsblock="running" if value else "stopped")
+            elif key == "geo":
+                self._publish(geo="on" if value else "off")
+            return False
+
+        GLib.timeout_add(350, apply)
+
+    def set_city(self, key):
+        if key == "random":
+            city = random.choice(self.cities)
+            self._publish(geo_city="random", geo_city_name=city["name"])
+        else:
+            self._publish(geo_city=key, geo_city_name=self.city_name(key))
+
+
+class RealBackend(Backend):
+    """Talks to privacy-mode and the DNS blocker state file.
+
+    Every operation runs off the UI thread.  The UI is only updated from
+    GLib.idle_add, so the GTK main loop is never blocked by nft/dinit.
+    """
+
+    def __init__(self, cities):
+        super().__init__(cities)
+        self._lock = threading.Lock()
+        self._busy = False
+
+    # -- low level ---------------------------------------------------------
+
+    def _run(self, args, timeout=30):
+        try:
+            proc = subprocess.run(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout,
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+        except Exception as exc:  # missing binary, timeout, ...
+            return 1, "", str(exc)
+
+    def _get(self, key):
+        rc, out, _ = self._run([PRIVACY_MODE, "get", key], timeout=5)
+        if rc != 0:
+            return None
+        return out.strip()
+
+    def _status(self):
+        rc, out, _ = self._run([SUDO, "-n", PRIVACY_MODE, "status"], timeout=10)
+        if rc != 0:
+            return None
+        result = {}
+        for line in out.splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                result[key.strip()] = value.strip()
+            elif ":" in line:
+                key, value = line.split(":", 1)
+                result[key.strip()] = value.strip()
+        return result
+
+    def _stats(self):
+        blocked = 0
+        apps = 0
+        history = []
+        try:
+            data = load_json(STATE_FILE)
+            if data.get("date") == time.strftime("%Y-%m-%d"):
+                blocked = int(data.get("blocked", 0) or 0)
+                apps = len(data.get("apps", {}) or {})
+            raw = data.get("history", []) or []
+            for item in raw[-7:]:
+                if isinstance(item, dict):
+                    history.append(int(item.get("blocked", 0) or 0))
+                else:
+                    history.append(int(item or 0))
+        except Exception:
+            pass
+        return blocked, apps, history
+
+    # -- state -------------------------------------------------------------
+
+    def _build_state(self, status=None):
+        status = status if status is not None else self._status()
+        status = status or {}
+        tor_mode = self._get("TOR_MODE") or status.get("TOR_MODE") or "off"
+        tracker = self._get("TRACKER_BLOCK") or "off"
+        geo = self._get("GEO") or "off"
+        geo_city = self._get("GEO_CITY") or "random"
+        effective = (self._get("GEO_CITY_EFFECTIVE")
+                     or status.get("GEO_CITY_EFFECTIVE") or "")
+        firewall = str(status.get("firewall", "none"))
+        firewall = "active" if firewall.startswith("active") else "none"
+        tor = str(status.get("tor", "stopped"))
+        tor = "running" if tor.startswith("running") else "stopped"
+        dnsblock = str(status.get("dnsblock", "stopped"))
+        dnsblock = "running" if dnsblock.startswith("running") else "stopped"
+        blocked, apps, history = self._stats()
+        return {
+            "tor_mode": tor_mode,
+            "firewall": firewall,
+            "tor": tor,
+            "tracker": tracker,
+            "dnsblock": dnsblock,
+            "geo": geo,
+            "geo_city": geo_city,
+            "geo_city_name": self.city_name(effective or geo_city),
+            "blocked_today": blocked,
+            "apps_today": apps,
+            "history": history,
+            "errors": [],
+            "error_key": None,
+        }
+
+    def refresh(self):
+        if self._busy or not self._lock.acquire(False):
+            return
+        self._busy = True
+
+        def work():
+            try:
+                state = self._build_state()
+                GLib.idle_add(self._apply_state, state)
+            finally:
+                self._busy = False
+                self._lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_state(self, state):
+        self.state.update(state)
+        self.emit("state-changed")
+        return False
+
+    def _fail(self, message, key):
+        self.state["errors"] = [message]
+        self.state["error_key"] = key
+        GLib.idle_add(self._emit)
+
+    # -- toggles -----------------------------------------------------------
+
+    def set_toggle(self, key, value):
+        if self._busy or not self._lock.acquire(False):
+            self._fail("Another privacy operation is still running", key)
+            return
+        self._busy = True
+        threading.Thread(target=self._toggle_worker, args=(key, value),
+                         daemon=True).start()
+
+    def _toggle_worker(self, key, value):
+        try:
+            if key == "ip":
+                self._set_ip(value)
+            elif key == "tracker":
+                self._set_tracker(value)
+            elif key == "geo":
+                self._set_geo(value)
+        finally:
+            self._busy = False
+            self._lock.release()
+
+    def _set_ip(self, value):
+        previous = self.state.get("tor_mode", "browsers")
+        desired = "system" if value else "browsers"
+        self._run([SUDO, "-n", PRIVACY_MODE, "set", "TOR_MODE", desired],
+                  timeout=40)
+        ok = False
+        deadline = time.time() + 12
+        while time.time() < deadline:
+            status = self._status() or {}
+            firewall = str(status.get("firewall", ""))
+            tor = str(status.get("tor", ""))
+            if status.get("TOR_MODE") == desired:
+                if desired == "browsers":
+                    ok = True
+                    break
+                if (firewall.startswith("active")
+                        and tor.startswith("running")):
+                    ok = True
+                    break
+            time.sleep(0.5)
+        if not ok:
+            self._run([SUDO, "-n", PRIVACY_MODE, "set", "TOR_MODE", previous],
+                      timeout=40)
+            state = self._build_state()
+            state["errors"] = ["Tor system mode could not be applied"]
+            state["error_key"] = "ip"
+            GLib.idle_add(self._apply_state, state)
+        else:
+            GLib.idle_add(self._apply_state, self._build_state())
+
+    def _set_tracker(self, value):
+        previous = self.state.get("tracker", "off")
+        desired = "on" if value else "off"
+        self._run([SUDO, "-n", PRIVACY_MODE, "set", "TRACKER_BLOCK", desired],
+                  timeout=40)
+        ok = False
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            status = self._status() or {}
+            dnsblock = str(status.get("dnsblock", ""))
+            if self._get("TRACKER_BLOCK") == desired:
+                if desired == "on" and dnsblock.startswith("running"):
+                    ok = True
+                    break
+                if desired == "off" and dnsblock.startswith("stopped"):
+                    ok = True
+                    break
+            time.sleep(0.5)
+        if not ok:
+            self._run([SUDO, "-n", PRIVACY_MODE, "set", "TRACKER_BLOCK",
+                       previous], timeout=40)
+            state = self._build_state()
+            state["errors"] = ["Tracker blocker could not be applied"]
+            state["error_key"] = "tracker"
+            GLib.idle_add(self._apply_state, state)
+        else:
+            GLib.idle_add(self._apply_state, self._build_state())
+
+    def _set_geo(self, value):
+        desired = "on" if value else "off"
+        self._run([SUDO, "-n", PRIVACY_MODE, "set", "GEO", desired],
+                  timeout=30)
+        if (self._get("GEO") or "off") != desired:
+            state = self._build_state()
+            state["errors"] = ["Geolocation policy could not be applied"]
+            state["error_key"] = "geo"
+            GLib.idle_add(self._apply_state, state)
+        else:
+            GLib.idle_add(self._apply_state, self._build_state())
+
+    def set_city(self, key):
+        if self._busy or not self._lock.acquire(False):
+            return
+        self._busy = True
+
+        def work():
+            try:
+                self._run([SUDO, "-n", PRIVACY_MODE, "set", "GEO_CITY", key],
+                          timeout=30)
+                GLib.idle_add(self._apply_state, self._build_state())
+            finally:
+                self._busy = False
+                self._lock.release()
+
+        threading.Thread(target=work, daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+
+class PrivacyWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, backend):
+        super().__init__(application=app, title="Advanced Privacy")
+        self.backend = backend
+        self._updating = False
+        self._pending = {}
+        self.switches = {}
+        self.checks = {}
+        self.subs = {}
+        self.row_titles = {}
+
+        self.config = app.config
+        self._placed = False
+        self._save_source = 0
+        self._cursor_edge = "unset"
+
+        self.set_decorated(False)
+        self.set_resizable(True)
+        self.set_default_size(
+            self._int_config("width", WINDOW_WIDTH, 200, 4000),
+            self._int_config("height", WINDOW_HEIGHT, 200, 4000))
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        # Screenshot/development mode: behave like a normal focused window so
+        # the desktop's screenshot tool can capture just this window.
+        self._focus_mode = os.environ.get("GOONR_WIDGET_FOCUS") == "1"
+        if not self._focus_mode:
+            self.set_keep_below(True)
+        self.set_focus_on_map(self._focus_mode)
+        self.stick()
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual and screen.is_composited():
+            self.set_visual(visual)
+            self.set_app_paintable(True)
+
+        # Screenshot-only backdrop.  Production runs leave this unset and the
+        # window stays fully transparent around the card.
+        self._shot_bg = os.environ.get("GOONR_WIDGET_SCREENSHOT_BG")
+
+        self.connect("delete-event", self._on_delete)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
+                        | Gdk.EventMask.POINTER_MOTION_MASK
+                        | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                        | Gdk.EventMask.STRUCTURE_MASK)
+        self.connect("button-press-event", self._on_button_press)
+        self.connect("motion-notify-event", self._on_motion)
+        self.connect("leave-notify-event", self._on_leave)
+        self.connect("configure-event", self._on_configure)
+        self._build()
+        self.backend.connect("state-changed", self._on_state)
+        self._on_state()
+
+    def _on_delete(self, *_args):
+        self.hide()
+        return True
+
+    # -- construction ------------------------------------------------------
+
+    def _build(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.get_style_context().add_class("card")
+        card.set_margin_top(12)
+        card.set_margin_bottom(12)
+        card.set_margin_start(12)
+        card.set_margin_end(12)
+        root = Gtk.Box()
+        self.root = root
+        self.add(root)
+        overlay = Gtk.Overlay()
+        overlay.add(card)
+        overlay.add_overlay(self._grip())
+        root.pack_start(overlay, True, True, 0)
+        if self._shot_bg:
+            root.get_style_context().add_class("screenshot-bg")
+            provider = Gtk.CssProvider()
+            provider.load_from_data(
+                (".screenshot-bg { background-color: %s; }" % self._shot_bg)
+                .encode("utf-8"))
+            Gtk.StyleContext.add_provider(
+                root.get_style_context(), provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            self._screenshot_bg_provider = provider
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.set_margin_top(24)
+        content.set_margin_bottom(20)
+        content.set_margin_start(24)
+        content.set_margin_end(24)
+        card.pack_start(content, True, True, 0)
+
+        content.pack_start(self._header(), False, False, 0)
+        content.pack_start(vspace(18), False, False, 0)
+        content.pack_start(self._stats(), False, False, 0)
+        content.pack_start(vspace(18), False, False, 0)
+        content.pack_start(self._rows(), False, False, 0)
+        content.pack_start(Gtk.Box(), True, True, 0)
+        footer = Gtk.Label(label="GoonR OS")
+        footer.set_halign(Gtk.Align.END)
+        footer.set_margin_end(14)
+        footer.get_style_context().add_class("footer")
+        content.pack_start(footer, False, False, 0)
+
+    def _grip(self):
+        """Bottom-right resize handle (visible hint for the edge resize)."""
+        grip = Gtk.EventBox()
+        grip.set_visible_window(False)
+        grip.set_halign(Gtk.Align.END)
+        grip.set_valign(Gtk.Align.END)
+        # 12 px card margin + a little inset from the rounded corner.
+        grip.set_margin_end(20)
+        grip.set_margin_bottom(20)
+        grip.set_tooltip_text("Drag to resize")
+        mark = Gtk.Box()
+        mark.get_style_context().add_class("resize-grip")
+        mark.set_size_request(12, 12)
+        mark.set_margin_top(4)
+        mark.set_margin_start(4)
+        mark.set_margin_end(4)
+        mark.set_margin_bottom(4)
+        grip.add(mark)
+        grip.connect("button-press-event", self._on_grip_press)
+        grip.connect("realize", self._on_grip_realize)
+        grip.set_no_show_all(True)
+        self.grip = grip
+        mark.show()
+        grip.set_visible(not self.config.get("locked", False))
+        return grip
+
+    def _on_grip_realize(self, grip):
+        window = grip.get_window()
+        if window is not None:
+            window.set_cursor(Gdk.Cursor.new_from_name(
+                grip.get_display(), "se-resize"))
+
+    def _on_grip_press(self, _grip, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 1:
+            return False
+        if self.config.get("locked", False):
+            return True
+        self.begin_resize_drag(Gdk.WindowEdge.SOUTH_EAST, event.button,
+                               int(event.x_root), int(event.y_root),
+                               event.time)
+        return True
+
+    def _header(self):
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+
+        icon_box = Gtk.Box()
+        icon_box.get_style_context().add_class("header-icon")
+        icon_box.set_size_request(44, 44)
+        icon_box.set_halign(Gtk.Align.CENTER)
+        icon_box.set_valign(Gtk.Align.CENTER)
+        icon = Gtk.Image.new_from_icon_name("security-high-symbolic",
+                                            Gtk.IconSize.LARGE_TOOLBAR)
+        icon.set_halign(Gtk.Align.CENTER)
+        icon.set_valign(Gtk.Align.CENTER)
+        icon_box.pack_start(icon, True, True, 0)
+        header.pack_start(icon_box, False, False, 0)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.set_valign(Gtk.Align.CENTER)
+        title = Gtk.Label(label="Advanced Privacy", xalign=0)
+        title.get_style_context().add_class("title")
+        title.set_halign(Gtk.Align.START)
+        self.status = Gtk.Label(label="Some protections are off", xalign=0)
+        self.status.get_style_context().add_class("status-warn")
+        self.status.set_halign(Gtk.Align.START)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status.set_max_width_chars(34)
+        text.pack_start(title, False, False, 0)
+        text.pack_start(self.status, False, False, 0)
+        header.pack_start(text, True, True, 0)
+        return header
+
+    def _stats(self):
+        stats = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        stats.get_style_context().add_class("stats-card")
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        inner.set_margin_top(16)
+        inner.set_margin_bottom(16)
+        inner.set_margin_start(16)
+        inner.set_margin_end(16)
+        stats.pack_start(inner, True, True, 0)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.counter = Gtk.Label(label="0", xalign=0)
+        self.counter.get_style_context().add_class("counter")
+        self.counter.set_halign(Gtk.Align.START)
+        counter_label = Gtk.Label(label="trackers blocked", xalign=0)
+        counter_label.get_style_context().add_class("counter-label")
+        counter_label.set_halign(Gtk.Align.START)
+        counter_label.set_valign(Gtk.Align.END)
+        counter_label.set_margin_bottom(9)
+        top.pack_start(self.counter, False, False, 0)
+        top.pack_start(counter_label, False, False, 0)
+        inner.pack_start(top, False, False, 0)
+
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.apps_label = Gtk.Label(label="from 0 apps", xalign=0)
+        self.apps_label.get_style_context().add_class("stats-sub")
+        self.apps_label.set_halign(Gtk.Align.START)
+        self.apps_label.set_valign(Gtk.Align.CENTER)
+        bottom.pack_start(self.apps_label, False, False, 0)
+
+        pill = Gtk.Box()
+        pill.get_style_context().add_class("pill")
+        pill.set_valign(Gtk.Align.CENTER)
+        pill_label = Gtk.Label(label="TODAY")
+        pill_label.set_margin_top(1)
+        pill_label.set_margin_bottom(1)
+        pill_label.set_margin_start(7)
+        pill_label.set_margin_end(7)
+        pill.pack_start(pill_label, False, False, 0)
+        bottom.pack_start(pill, False, False, 0)
+
+        self.spark = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        self.spark.set_size_request(84, 28)
+        self.spark.set_halign(Gtk.Align.END)
+        self.spark.set_valign(Gtk.Align.END)
+        bottom.pack_end(self.spark, False, False, 0)
+
+        inner.pack_start(bottom, False, False, 0)
+        return stats
+
+    def _rows(self):
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._add_row(rows, "tracker", "view-conceal-symbolic",
+                      "icon-secondary", "Block app trackers and ads",
+                      "Tracker blocking is off")
+        rows.pack_start(self._divider(), False, False, 0)
+        self._add_row(rows, "geo", "find-location-symbolic",
+                      "icon-tertiary", "Fake geolocation",
+                      "Browsers refuse geolocation", clickable=True)
+        rows.pack_start(self._divider(), False, False, 0)
+        self._add_row(rows, "ip", "network-server-symbolic",
+                      "icon-primary", "Hide IP address",
+                      "Only bundled browsers use Tor")
+        return rows
+
+    def _divider(self):
+        line = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        line.get_style_context().add_class("row-divider")
+        line.set_margin_start(54)
+        return line
+
+    def _add_row(self, parent, key, icon_name, icon_class, title_text,
+                 subtitle_text, clickable=False):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        row.set_margin_top(9)
+        row.set_margin_bottom(9)
+
+        icon_box = Gtk.Box()
+        icon_box.get_style_context().add_class(icon_class)
+        icon_box.set_size_request(40, 40)
+        icon_box.set_halign(Gtk.Align.CENTER)
+        icon_box.set_valign(Gtk.Align.CENTER)
+        icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.LARGE_TOOLBAR)
+        icon.set_halign(Gtk.Align.CENTER)
+        icon.set_valign(Gtk.Align.CENTER)
+        icon_box.pack_start(icon, True, True, 0)
+        row.pack_start(icon_box, False, False, 0)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.set_valign(Gtk.Align.CENTER)
+        title = Gtk.Label(label=title_text, xalign=0)
+        title.get_style_context().add_class("row-title")
+        title.set_halign(Gtk.Align.START)
+        subtitle = Gtk.Label(label=subtitle_text, xalign=0)
+        subtitle.get_style_context().add_class("row-sub")
+        subtitle.set_halign(Gtk.Align.START)
+        subtitle.set_ellipsize(Pango.EllipsizeMode.END)
+        subtitle.set_max_width_chars(28)
+        text.pack_start(title, False, False, 0)
+        text.pack_start(subtitle, False, False, 0)
+
+        if clickable:
+            button = Gtk.Button()
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.get_style_context().add_class("row-text-button")
+            button.set_halign(Gtk.Align.FILL)
+            button.set_valign(Gtk.Align.CENTER)
+            button.add(text)
+            button.connect("clicked", self._open_city_popover)
+            row.pack_start(button, True, True, 0)
+        else:
+            row.pack_start(text, True, True, 0)
+
+        overlay = Gtk.Overlay()
+        overlay.set_valign(Gtk.Align.CENTER)
+        switch = Gtk.Switch()
+        switch.set_valign(Gtk.Align.CENTER)
+        switch.set_active(False)
+        switch.connect("state-set", self._on_switch_state_set, key)
+        overlay.add(switch)
+        check = Gtk.Image.new_from_icon_name("object-select-symbolic",
+                                             Gtk.IconSize.MENU)
+        check.get_style_context().add_class("switch-check")
+        check.set_halign(Gtk.Align.END)
+        check.set_valign(Gtk.Align.CENTER)
+        check.set_margin_end(10)
+        check.set_no_show_all(True)
+        check.hide()
+        overlay.add_overlay(check)
+        row.pack_end(overlay, False, False, 0)
+
+        parent.pack_start(row, False, False, 0)
+        self.switches[key] = switch
+        self.checks[key] = check
+        self.subs[key] = subtitle
+        self.row_titles[key] = title
+        if key == "geo":
+            self.geo_button = button
+
+    # -- state -------------------------------------------------------------
+
+    def _on_switch_state_set(self, _switch, state, key):
+        if self._updating:
+            return False
+        self._pending[key] = bool(state)
+        self.switches[key].set_sensitive(False)
+        self._set_sub(key, "Applying…", error=False)
+        self.backend.set_toggle(key, bool(state))
+        return True  # never move the switch before the backend confirms
+
+    def _set_sub(self, key, text, error=False):
+        label = self.subs[key]
+        label.set_text(text)
+        context = label.get_style_context()
+        if error:
+            context.add_class("row-error")
+        else:
+            context.remove_class("row-error")
+
+    def _active(self, key, state):
+        if key == "ip":
+            return state.get("tor_mode") == "system"
+        if key == "tracker":
+            return state.get("tracker") == "on"
+        if key == "geo":
+            return state.get("geo") == "on"
+        return False
+
+    def _matches(self, key, state, desired):
+        if key == "ip":
+            return state.get("tor_mode") == ("system" if desired else "browsers")
+        if key == "tracker":
+            return state.get("tracker") == ("on" if desired else "off")
+        if key == "geo":
+            return state.get("geo") == ("on" if desired else "off")
+        return False
+
+    def _on_state(self, *_args):
+        state = self.backend.state
+
+        for key, desired in list(self._pending.items()):
+            if self._matches(key, state, desired) or state.get("errors"):
+                del self._pending[key]
+                self.switches[key].set_sensitive(True)
+
+        self._updating = True
+        for key, switch in self.switches.items():
+            active = self._active(key, state)
+            switch.set_active(active)
+            self.checks[key].set_visible(active)
+        self._updating = False
+
+        errors = state.get("errors") or []
+        error_key = state.get("error_key")
+        if errors:
+            self._set_status("Protection error: " + errors[0], "status-error")
+        else:
+            ip_ok = (state.get("tor_mode") == "system"
+                     and state.get("firewall") == "active"
+                     and state.get("tor") == "running")
+            tracker_ok = (state.get("tracker") == "on"
+                          and state.get("dnsblock") == "running")
+            geo_ok = state.get("geo") == "on"
+            if ip_ok and tracker_ok and geo_ok:
+                self._set_status("Your privacy is protected", "status-ok")
+            else:
+                self._set_status("Some protections are off", "status-warn")
+
+        blocked = int(state.get("blocked_today", 0) or 0)
+        apps = int(state.get("apps_today", 0) or 0)
+        self.counter.set_text("{:,}".format(blocked))
+        self.apps_label.set_text("from {:,} app{}".format(
+            apps, "" if apps == 1 else "s"))
+        self._update_spark(state.get("history") or [])
+
+        for key in ("tracker", "geo", "ip"):
+            if key in self._pending:
+                continue
+            if errors and error_key == key:
+                self._set_sub(key, errors[0], error=True)
+                continue
+            self._set_sub(key, self._subtitle(key, state), error=False)
+
+    def _set_status(self, text, css_class):
+        self.status.set_text(text)
+        context = self.status.get_style_context()
+        for name in ("status-ok", "status-warn", "status-error"):
+            context.remove_class(name)
+        context.add_class(css_class)
+
+    def _subtitle(self, key, state):
+        if key == "tracker":
+            if state.get("tracker") == "on":
+                if state.get("dnsblock") == "running":
+                    blocked = int(state.get("blocked_today", 0) or 0)
+                    return "Blocked {:,} queries today".format(blocked)
+                return "Blocker is not running"
+            return "Tracker blocking is off"
+        if key == "ip":
+            if state.get("tor_mode") == "system":
+                if (state.get("firewall") == "active"
+                        and state.get("tor") == "running"):
+                    return "All traffic is routed through Tor"
+                return "Tor system mode is not ready"
+            return "Only bundled browsers use Tor"
+        if key == "geo":
+            if state.get("geo") == "on":
+                name = state.get("geo_city_name") or "a random city"
+                if state.get("geo_city") == "random":
+                    return "Reporting {} (random)".format(name)
+                return "Reporting {}".format(name)
+            return "Browsers refuse geolocation"
+        return ""
+
+    def _update_spark(self, history):
+        for child in self.spark.get_children():
+            self.spark.remove(child)
+        values = [int(value or 0) for value in history][-7:]
+        values = [0] * (7 - len(values)) + values
+        peak = max(values) or 1
+        for index, value in enumerate(values):
+            height = max(3, int(round(value / peak * 28))) if value else 3
+            bar = Gtk.Box()
+            bar.get_style_context().add_class("spark-bar")
+            if index == len(values) - 1:
+                bar.get_style_context().add_class("spark-today")
+            bar.set_size_request(8, height)
+            bar.set_valign(Gtk.Align.END)
+            self.spark.pack_start(bar, False, False, 0)
+            bar.show()
+
+    # -- city popover ------------------------------------------------------
+
+    def _open_city_popover(self, button):
+        popover = Gtk.Popover.new(button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        title = Gtk.Label(label="Fake location", xalign=0)
+        title.get_style_context().add_class("popover-title")
+        title.set_margin_start(8)
+        title.set_margin_bottom(4)
+        box.pack_start(title, False, False, 0)
+
+        current = self.backend.state.get("geo_city", "random")
+        choices = [("random", "Random")] + [
+            (city["key"], city["name"]) for city in self.backend.cities
+        ]
+        for key, name in choices:
+            item = Gtk.ModelButton()
+            item.set_property("text", name)
+            item.set_property("xalign", 0.0)
+            if key == current:
+                item.get_style_context().add_class("city-current")
+            item.connect("clicked", self._on_city_selected, key, popover)
+            box.pack_start(item, False, False, 0)
+
+        popover.add(box)
+        box.show_all()
+        popover.popup()
+
+    def _on_city_selected(self, _button, key, popover):
+        popover.popdown()
+        self.backend.set_city(key)
+
+    # -- placement ---------------------------------------------------------
+
+    def save_screenshot(self, path):
+        """Development helper: save the window as PNG and quit.
+
+        Used by the screenshot harness; production runs never set
+        GOONR_WIDGET_SCREENSHOT.
+        """
+        gdk_window = self.get_window()
+        if gdk_window is not None:
+            width, height = self.get_size()
+            pixbuf = Gdk.pixbuf_get_from_window(gdk_window, 0, 0,
+                                                width, height)
+            if pixbuf is not None:
+                pixbuf.savev(path, "png", [], [])
+        app = self.get_application()
+        if app is not None:
+            app.quit()
+        return False
+
+    def _int_config(self, key, default, low, high):
+        try:
+            value = int(self.config.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        return min(high, max(low, value))
+
+    def place(self):
+        display = Gdk.Display.get_default()
+        if display is None:
+            return False
+        width, height = self.get_size()
+        saved_x = self.config.get("x")
+        saved_y = self.config.get("y")
+        if isinstance(saved_x, int) and isinstance(saved_y, int):
+            # Keep a saved spot, but pull it back on screen if the monitor
+            # layout changed since it was saved.
+            monitor = display.get_monitor_at_point(saved_x + width // 2,
+                                                   saved_y + 20)
+            if monitor is not None:
+                area = monitor.get_workarea()
+                x = min(max(saved_x, area.x),
+                        area.x + max(0, area.width - width))
+                y = min(max(saved_y, area.y),
+                        area.y + max(0, area.height - 60))
+                self.move(x, y)
+                self._placed = True
+                return False
+        monitor = display.get_primary_monitor()
+        if monitor is None:
+            monitor = display.get_monitor(0)
+        if monitor is None:
+            self._placed = True
+            return False
+        workarea = monitor.get_workarea()
+        x = workarea.x + workarea.width - width - 24
+        y = workarea.y + 24
+        self.move(max(workarea.x + 8, x), max(workarea.y + 8, y))
+        self._placed = True
+        return False
+
+    def reset_geometry(self):
+        self.config.drop("x", "y", "width", "height")
+        self.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
+        GLib.timeout_add(50, self.place)
+
+    def set_locked(self, locked):
+        self.config.set(locked=bool(locked))
+        self.grip.set_visible(not locked)
+        self._set_edge_cursor(None)
+
+    # -- move / resize -----------------------------------------------------
+
+    def _edge_at(self, x_root, y_root):
+        """Resize edge under the pointer, or None for the inside."""
+        window = self.get_window()
+        if window is None:
+            return None
+        _ok, ox, oy = window.get_origin()
+        x = x_root - ox
+        y = y_root - oy
+        width, height = self.get_size()
+        left = x < RESIZE_EDGE
+        right = x >= width - RESIZE_EDGE
+        top = y < RESIZE_EDGE
+        bottom = y >= height - RESIZE_EDGE
+        edge = Gdk.WindowEdge
+        if top and left:
+            return edge.NORTH_WEST
+        if top and right:
+            return edge.NORTH_EAST
+        if bottom and left:
+            return edge.SOUTH_WEST
+        if bottom and right:
+            return edge.SOUTH_EAST
+        if top:
+            return edge.NORTH
+        if bottom:
+            return edge.SOUTH
+        if left:
+            return edge.WEST
+        if right:
+            return edge.EAST
+        return None
+
+    _CURSORS = {
+        "NORTH_WEST": "nw-resize", "NORTH_EAST": "ne-resize",
+        "SOUTH_WEST": "sw-resize", "SOUTH_EAST": "se-resize",
+        "NORTH": "n-resize", "SOUTH": "s-resize",
+        "WEST": "w-resize", "EAST": "e-resize",
+    }
+
+    def _set_edge_cursor(self, edge):
+        name = edge.value_nick.upper().replace("-", "_") if edge else None
+        if name == self._cursor_edge:
+            return
+        self._cursor_edge = name
+        window = self.get_window()
+        if window is None:
+            return
+        cursor = None
+        if name:
+            cursor = Gdk.Cursor.new_from_name(self.get_display(),
+                                              self._CURSORS[name])
+        window.set_cursor(cursor)
+
+    def _on_motion(self, _widget, event):
+        if self.config.get("locked", False):
+            self._set_edge_cursor(None)
+            return False
+        self._set_edge_cursor(self._edge_at(event.x_root, event.y_root))
+        return False
+
+    def _on_leave(self, _widget, event):
+        if event.window == self.get_window():
+            self._set_edge_cursor(None)
+        return False
+
+    def _on_button_press(self, _widget, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        if event.button == 3:
+            self._show_menu(event)
+            return True
+        if event.button != 1 or self.config.get("locked", False):
+            return False
+        edge = self._edge_at(event.x_root, event.y_root)
+        if edge is not None:
+            self.begin_resize_drag(edge, event.button, int(event.x_root),
+                                   int(event.y_root), event.time)
+        else:
+            self.begin_move_drag(event.button, int(event.x_root),
+                                 int(event.y_root), event.time)
+        return True
+
+    def _on_configure(self, *_args):
+        if not self._placed:
+            return False
+        if self._save_source:
+            GLib.source_remove(self._save_source)
+        self._save_source = GLib.timeout_add(600, self._save_geometry)
+        return False
+
+    def _save_geometry(self):
+        self._save_source = 0
+        if self.get_visible():
+            x, y = self.get_position()
+            width, height = self.get_size()
+            self.config.set(x=int(x), y=int(y), width=int(width),
+                            height=int(height))
+        return False
+
+    # -- context menu ------------------------------------------------------
+
+    def _show_menu(self, event):
+        app = self.get_application()
+        menu = Gtk.Menu()
+        menu.get_style_context().add_class("widget-menu")
+
+        header = Gtk.MenuItem(label="Colour palette")
+        header.set_sensitive(False)
+        menu.append(header)
+        group = None
+        current = app.palette_name
+        for key, name in app.palette_choices():
+            item = Gtk.RadioMenuItem.new_with_label_from_widget(group, name)
+            group = item
+            item.set_active(key == current)
+            item.connect("toggled", self._on_palette_item, key)
+            menu.append(item)
+
+        menu.append(Gtk.SeparatorMenuItem())
+        lock = Gtk.CheckMenuItem(label="Lock position and size")
+        lock.set_active(bool(self.config.get("locked", False)))
+        lock.connect("toggled", lambda item: self.set_locked(item.get_active()))
+        menu.append(lock)
+        reset = Gtk.MenuItem(label="Reset position and size")
+        reset.connect("activate", lambda _item: self.reset_geometry())
+        menu.append(reset)
+        menu.append(Gtk.SeparatorMenuItem())
+        hide = Gtk.MenuItem(label="Hide widget")
+        hide.connect("activate", lambda _item: self.hide())
+        menu.append(hide)
+
+        menu.attach_to_widget(self, None)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        self._menu = menu  # keep a reference while it is open
+
+    def _on_palette_item(self, item, key):
+        if item.get_active():
+            self.get_application().apply_palette(key, save=True)
+
+
+# ---------------------------------------------------------------------------
+# application
+# ---------------------------------------------------------------------------
+
+class PrivacyApp(Gtk.Application):
+    def __init__(self):
+        flags = (Gio.ApplicationFlags.NON_UNIQUE if MOCK
+                 else Gio.ApplicationFlags.FLAGS_NONE)
+        super().__init__(application_id=APP_ID, flags=flags)
+        self.window = None
+        self.backend = None
+        self.css_provider = None
+        self.config = Config(config_path())
+        self.palettes = {}
+        self.palette_order = []
+        self.palette_name = None
+        self.layout_css = ""
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        self.on_startup(self)
+
+    def do_activate(self):
+        self.on_activate(self)
+
+    def _load_palettes(self):
+        data = load_json(os.path.join(ASSETS, "palette.json"))
+        if "palettes" in data:
+            self.palettes = data["palettes"]
+            default = data.get("default")
+            order = data.get("order") or list(self.palettes)
+        else:  # old single-palette file: {"light": {...}, "dark": {...}}
+            self.palettes = {"blue": {"name": "Blue", "light": data["light"],
+                                      "dark": data["dark"]}}
+            default, order = "blue", ["blue"]
+        self.palette_order = [key for key in order if key in self.palettes]
+        self.palette_order += [key for key in self.palettes
+                               if key not in self.palette_order]
+        if default not in self.palettes:
+            default = self.palette_order[0]
+        return default
+
+    def palette_choices(self):
+        return [(key, self.palettes[key].get("name", key.title()))
+                for key in self.palette_order]
+
+    def apply_palette(self, name, save=False):
+        if name not in self.palettes:
+            return False
+        palette = self.palettes[name]
+        # A palette with both variants follows the GTK theme; one with a
+        # single variant always uses it.
+        if "light" in palette and "dark" in palette:
+            variant = "dark" if is_dark_theme() else "light"
+        else:
+            variant = "light" if "light" in palette else "dark"
+        colors = palette[variant]
+        prefix = "\n".join(
+            "@define-color {} {};".format(key, value)
+            for key, value in colors.items()
+        )
+        provider = Gtk.CssProvider()
+        provider.load_from_data(
+            (prefix + "\n" + self.layout_css).encode("utf-8"))
+        screen = Gdk.Screen.get_default()
+        if self.css_provider is not None:
+            Gtk.StyleContext.remove_provider_for_screen(screen,
+                                                        self.css_provider)
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.css_provider = provider
+        self.palette_name = name
+        if save:
+            self.config.set(palette=name)
+        return True
+
+    def on_startup(self, _app):
+        default = self._load_palettes()
+        with open(os.path.join(ASSETS, "widget.css"), "r", encoding="utf-8") as fh:
+            self.layout_css = fh.read()
+        wanted = (os.environ.get("GOONR_WIDGET_PALETTE")
+                  or self.config.get("palette") or default)
+        if not self.apply_palette(wanted):
+            self.apply_palette(default)
+
+        try:
+            city_data = load_json(CITIES_FILE)
+            cities = city_data.get("cities", [])
+        except Exception:
+            cities = []
+
+        self.backend = MockBackend(cities) if MOCK else RealBackend(cities)
+        if not MOCK:
+            ensure_librewolf_overrides()
+
+    def on_activate(self, _app):
+        if self.window is not None:
+            self.window.show_all()
+            self.window.present()
+            return
+        self.window = PrivacyWindow(self, self.backend)
+        self.window.show_all()
+        GLib.idle_add(self.window.place)
+        if self.window._focus_mode:
+            GLib.timeout_add(300, self._present_window)
+        if os.environ.get("GOONR_WIDGET_OPEN_CITY") == "1":
+            GLib.timeout_add(700, self._open_city)
+        GLib.timeout_add_seconds(2, self._tick)
+        self.backend.refresh()
+        shot = os.environ.get("GOONR_WIDGET_SCREENSHOT")
+        if shot:
+            GLib.timeout_add(900, self.window.save_screenshot, shot)
+
+    def _present_window(self):
+        if self.window is not None:
+            self.window.present()
+        return False
+
+    def _open_city(self):
+        if (self.window is not None
+                and getattr(self.window, "geo_button", None) is not None):
+            self.window._open_city_popover(self.window.geo_button)
+        return False
+
+    def _tick(self):
+        self.backend.refresh()
+        return True
+
+
+def main():
+    if not os.path.exists(os.path.join(ASSETS, "palette.json")):
+        sys.stderr.write(
+            "goonr-privacy-widget: missing {} (set GOONR_WIDGET_ASSETS)\n"
+            .format(os.path.join(ASSETS, "palette.json")))
+        return 1
+    argv = [arg for arg in sys.argv if arg != "--autostart"]
+    return PrivacyApp().run(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

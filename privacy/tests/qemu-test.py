@@ -29,7 +29,7 @@ def _find_iso():
         return iso
     found = sorted(
         glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
-                               "artix-xfce-dinit-*-x86_64.iso")),
+                               "goonros-xfce-dinit-*-x86_64.iso")),
         key=os.path.getmtime,
         reverse=True,
     )
@@ -48,7 +48,7 @@ def _iso_label(iso):
             return out
     except Exception:
         pass
-    return os.environ.get("ISO_LABEL", "ARTIX_202611")
+    return os.environ.get("ISO_LABEL", "GOONROS_202611")
 
 
 def prepare_boot_files():

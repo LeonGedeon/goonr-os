@@ -1,0 +1,23 @@
+#!/bin/sh
+# Link the user's LibreWolf overrides file to the prefs privacy-mode writes
+# (/etc/goonr/librewolf-geo.cfg: fake geolocation, DoH lock).  Run at session
+# start from /etc/xdg/autostart, before the user can open the browser.
+#
+# LibreWolf reads ~/.librewolf/librewolf.overrides.cfg (legacy root) or
+# ~/.config/librewolf/librewolf/librewolf.overrides.cfg (XDG root).  Creating
+# a profile root can make LibreWolf switch roots and hide an existing profile,
+# so links go only into roots that already exist; if LibreWolf never ran, the
+# legacy root is created.  An existing file or link is never replaced.
+CFG=/etc/goonr/librewolf-geo.cfg
+[ -e "$CFG" ] || exit 0
+legacy="$HOME/.librewolf"
+xdg="${XDG_CONFIG_HOME:-$HOME/.config}/librewolf/librewolf"
+roots=""
+[ -d "$legacy" ] && roots="$legacy"
+[ -d "$xdg" ] && roots="$roots $xdg"
+[ -n "$roots" ] || { mkdir -p "$legacy" && roots="$legacy"; }
+for root in $roots; do
+    link="$root/librewolf.overrides.cfg"
+    [ -e "$link" ] || [ -L "$link" ] || ln -s "$CFG" "$link"
+done
+exit 0

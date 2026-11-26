@@ -2,7 +2,7 @@
 """Test the normal desktop poweroff on the LUKS persistence partition.
 
 Builds a 3 GiB image from the ISO, appends and formats p3 (LUKS2
-ARTIX_PERSIST + ext4), boots it as a disk with the real initramfs, enters the
+GOONROS_PERSIST + ext4), boots it as a disk with the real initramfs, enters the
 persistence passphrase, then switches to the normal dinit boot path (serial
 getty added at runtime, as in qemu-privacy-test.py -- the shipped image has no
 ttyS0 getty).  After logging in it writes a marker, syncs and requests a clean
@@ -44,7 +44,7 @@ KEY_FILE = os.path.join(BASE, "shutdown-test.key")
 LOG = os.path.join(BASE, "shutdown-test.log")
 IMG = os.path.join(DATA, "shutdown-test.img")
 MARKER = "/root/shutdown-marker"
-MAPPER = "artix_persist_check"
+MAPPER = "goonros_persist_check"
 IMAGE_SIZE_GIB = 3
 
 
@@ -57,7 +57,7 @@ def find_iso():
     if ISO:
         return ISO
     found = glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
-                                   "artix-xfce-dinit-*.iso"))
+                                   "goonros-xfce-dinit-*.iso"))
     if not found:
         fail("no ISO found under iso/xfce/; set ISO=...")
     return max(found, key=os.path.getmtime)
@@ -151,19 +151,19 @@ def create_flash_image(iso):
             "conv=fsync", "status=none")
         print("Formatting LUKS2 container...")
         run("cryptsetup", "luksFormat", "--type", "luks2",
-            "--label", "ARTIX_PERSIST",
+            "--label", "GOONROS_PERSIST",
             "--cipher", "aes-xts-plain64", "--key-size", "512",
             "--hash", "sha512", "--pbkdf", "argon2id",
             "--pbkdf-memory", "262144", "--iter-time", "2000",
             "--key-file", KEY_FILE, part)
         run("cryptsetup", "open", "--key-file", KEY_FILE, part,
-            "artix_persist_setup")
+            "goonros_persist_setup")
         try:
-            run("mkfs.ext4", "-L", "ARTIX_PERSIST_FS", "-m", "1",
+            run("mkfs.ext4", "-L", "GOONROS_FS", "-m", "1",
                 "-E", "lazy_itable_init=0,lazy_journal_init=0",
-                "/dev/mapper/artix_persist_setup")
+                "/dev/mapper/goonros_persist_setup")
         finally:
-            run("cryptsetup", "close", "artix_persist_setup")
+            run("cryptsetup", "close", "goonros_persist_setup")
     finally:
         subprocess.call(["losetup", "-d", loop])
 
@@ -256,7 +256,7 @@ class VM:
                 break
         return ""
 
-    def login(self, user="artix", password="artix"):
+    def login(self, user="goonros", password="goonros"):
         self.wait("login:", timeout=300)
         self.line(user, 1.0)
         self.wait("Password:", timeout=60)

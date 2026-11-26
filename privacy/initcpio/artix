@@ -152,7 +152,7 @@ _verify_signature() {
 # ---------------------------------------------------------------------------
 # Privacy persistence
 #
-# Unlock a LUKS2 volume labelled ARTIX_PERSIST and use the unlocked ext4
+# Unlock a LUKS2 volume labelled GOONROS_PERSIST and use the unlocked ext4
 # filesystem as the writable overlay for the live root.  If the user skips
 # the passphrase or fails it persist_tries times, fall back to the stock
 # volatile tmpfs overlay so the live system still boots (without access to
@@ -294,7 +294,7 @@ run_hook() {
 
     [[ -z "${cow_flags}" ]] && cow_flags="defaults"
     # Deliberately pinned instead of persistent_${label}.  The monthly ISO
-    # label (ARTIX_YYYYMM) must not make existing data look lost.  The tradeoff
+    # label (GOONROS_YYYYMM) must not make existing data look lost.  The tradeoff
     # is that an old upper layer can shadow files from a newer lower layer, so
     # artix_mount_handler warns when it sees a different ISO label.  Use
     # cow_directory=<name> to keep several overlays side by side.
@@ -303,8 +303,8 @@ run_hook() {
     [[ -z "${overlay}" ]] && overlay=""
 
     # Privacy persistence defaults (see _persist_unlock above).
-    [[ -z "${persist_label}" ]] && persist_label="ARTIX_PERSIST"
-    [[ -z "${persist_mapper}" ]] && persist_mapper="artix_persist"
+    [[ -z "${persist_label}" ]] && persist_label="GOONROS_PERSIST"
+    [[ -z "${persist_mapper}" ]] && persist_mapper="goonros_persist"
     [[ -z "${persist_tries}" ]] && persist_tries="3"
     persist_unlocked=""
 

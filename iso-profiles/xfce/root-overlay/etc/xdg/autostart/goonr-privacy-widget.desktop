@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Advanced Privacy
+Comment=GoonR OS privacy controls
+Exec=/usr/local/bin/goonr-privacy-widget --autostart
+Icon=security-high
+Terminal=false
+NoDisplay=true
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=4

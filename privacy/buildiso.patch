@@ -1,0 +1,20 @@
+--- a/buildiso
++++ b/buildiso
+@@ -191,7 +191,7 @@
+ }
+ 
+ gen_iso_fn(){
+-    local vars=("artix") name
++    local vars=("goonros") name
+     vars+=("${profile}")
+     vars+=("${INITSYS}")
+     case "${STABILITY}" in
+@@ -225,7 +225,7 @@
+ 
+     iso_file=$(gen_iso_fn).iso
+ 
+-    iso_label="ARTIX_$(date +%Y%m)"
++    iso_label="GOONROS_$(date +%Y%m)"
+ 
+     basestrap_args+=(-C "${pacman_conf}")
+     work_dir=${chroots_iso}/${profile}/artix

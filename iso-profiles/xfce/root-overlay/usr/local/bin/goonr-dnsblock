@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""goonr-dnsblock - local tracker/ad blocking DNS forwarder for GoonR OS.
+
+Started and stopped by `privacy-mode` (TRACKER_BLOCK=on|off) through the
+dinit service `goonr-dnsblock`.  While it runs:
+
+  * an nftables table `inet goonr_dnsblock` redirects every outgoing DNS
+    query (udp/tcp port 53) to this process on 127.0.0.1 / ::1 port 5300;
+  * names on the blocklist (and their subdomains) get NXDOMAIN;
+  * everything else is forwarded to the nameservers in /etc/resolv.conf.
+    Upstream packets carry the firewall mark 0x474f so they skip the
+    redirect.  In Tor system mode the `inet privacy` table then sends them
+    to Tor's DNSPort, exactly like any other DNS query.
+
+The redirect chain runs at nat priority -150, before privacy-mode's chain
+(-100); a connection gets the first NAT binding only, so redirected queries
+are never also sent to Tor directly.
+
+Today's counters are written to /var/lib/goonr/dnsblock/state.json for the
+desktop widget:  {"date", "blocked", "apps": {name: count}, "history": [...]}.
+The table is removed on SIGTERM/SIGINT.  Use --no-firewall and --port for
+testing without touching nftables.
+"""
+
+import argparse
+import json
+import os
+import signal
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+PORT = 5300
+MARK = 0x474F
+TABLE = "goonr_dnsblock"
+BLOCKLISTS = ["/usr/share/goonr/dnsblock/blocklist.txt",
+              "/etc/goonr/dnsblock/block.txt"]
+ALLOWLIST = "/etc/goonr/dnsblock/allow.txt"
+RESOLV = "/etc/resolv.conf"
+STATE_DIR = "/var/lib/goonr/dnsblock"
+UPSTREAM_TIMEOUT = 4.0
+SO_MARK = getattr(socket, "SO_MARK", 36)
+# The mark keeps upstream queries out of our own redirect.  Only needed (and
+# only permitted: it requires CAP_NET_ADMIN) when the redirect is installed.
+USE_MARK = True
+
+
+def log(msg):
+    sys.stderr.write("goonr-dnsblock: %s\n" % msg)
+    sys.stderr.flush()
+
+
+# ---------------------------------------------------------------------------
+# lists
+# ---------------------------------------------------------------------------
+
+def load_list(path):
+    names = set()
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.split("#", 1)[0].strip().lower().rstrip(".")
+                if line:
+                    names.add(line)
+    except FileNotFoundError:
+        pass
+    return names
+
+
+def suffixes(name):
+    parts = name.split(".")
+    for i in range(len(parts)):
+        yield ".".join(parts[i:])
+
+
+class Lists:
+    def __init__(self, block_paths, allow_path):
+        self.block = set()
+        for path in block_paths:
+            self.block |= load_list(path)
+        self.allow = load_list(allow_path)
+
+    def blocked(self, name):
+        name = name.lower().rstrip(".")
+        if not name:
+            return False
+        for suffix in suffixes(name):
+            if suffix in self.allow:
+                return False
+        for suffix in suffixes(name):
+            if suffix in self.block:
+                return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# DNS wire format (only what a forwarder needs)
+# ---------------------------------------------------------------------------
+
+def parse_question(packet):
+    """Return (qname, end_of_question) or None for anything unusual."""
+    if len(packet) < 12:
+        return None
+    flags, qdcount = struct.unpack("!HH", packet[2:6])
+    if flags & 0x8000 or qdcount != 1:  # a response, or not one question
+        return None
+    labels = []
+    pos = 12
+    while True:
+        if pos >= len(packet):
+            return None
+        length = packet[pos]
+        if length == 0:
+            pos += 1
+            break
+        if length & 0xC0:  # compression pointers never appear in queries
+            return None
+        pos += 1
+        label = packet[pos:pos + length]
+        if len(label) != length:
+            return None
+        labels.append(label.decode("ascii", "replace"))
+        pos += length
+    if pos + 4 > len(packet):
+        return None
+    return ".".join(labels), pos + 4
+
+
+def nxdomain(packet, question_end):
+    ident = packet[:2]
+    rd = packet[2] & 0x01
+    flags = 0x8000 | (rd << 8) | 0x0080 | 3  # QR, RD copied, RA, NXDOMAIN
+    header = ident + struct.pack("!HHHHH", flags, 1, 0, 0, 0)
+    return header + packet[12:question_end]
+
+
+def servfail(packet):
+    if len(packet) < 12:
+        return None
+    rd = packet[2] & 0x01
+    flags = 0x8000 | (rd << 8) | 0x0080 | 2
+    parsed = parse_question(packet)
+    if parsed is None:
+        return packet[:2] + struct.pack("!HHHHH", flags, 0, 0, 0, 0)
+    return (packet[:2] + struct.pack("!HHHHH", flags, 1, 0, 0, 0)
+            + packet[12:parsed[1]])
+
+
+def upstreams(resolv=RESOLV):
+    servers = []
+    try:
+        with open(resolv, "r", encoding="utf-8") as fh:
+            for line in fh:
+                fields = line.split()
+                if len(fields) >= 2 and fields[0] == "nameserver":
+                    addr = fields[1].split("%", 1)[0]
+                    if addr.startswith("127.") or addr == "::1":
+                        continue  # would loop back into this forwarder
+                    servers.append(addr)
+    except OSError:
+        pass
+    return servers
+
+
+def family_of(addr):
+    return socket.AF_INET6 if ":" in addr else socket.AF_INET
+
+
+def forward_udp(packet, servers):
+    for server in servers:
+        try:
+            with socket.socket(family_of(server), socket.SOCK_DGRAM) as sock:
+                if USE_MARK:
+                    sock.setsockopt(socket.SOL_SOCKET, SO_MARK, MARK)
+                sock.settimeout(UPSTREAM_TIMEOUT)
+                sock.connect((server, 53))
+                sock.send(packet)
+                while True:
+                    reply = sock.recv(65535)
+                    if reply[:2] == packet[:2]:
+                        return reply
+        except OSError:
+            continue
+    return None
+
+
+def recv_exact(sock, count):
+    data = b""
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    return data
+
+
+def forward_tcp(packet, servers):
+    for server in servers:
+        try:
+            with socket.socket(family_of(server), socket.SOCK_STREAM) as sock:
+                if USE_MARK:
+                    sock.setsockopt(socket.SOL_SOCKET, SO_MARK, MARK)
+                sock.settimeout(UPSTREAM_TIMEOUT * 2)
+                sock.connect((server, 53))
+                sock.sendall(struct.pack("!H", len(packet)) + packet)
+                size = recv_exact(sock, 2)
+                if size is None:
+                    continue
+                reply = recv_exact(sock, struct.unpack("!H", size)[0])
+                if reply is not None:
+                    return reply
+        except OSError:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# which program asked?  (best effort, only for blocked queries)
+# ---------------------------------------------------------------------------
+
+def socket_inode(port, proto):
+    for table in ("/proc/net/%s" % proto, "/proc/net/%s6" % proto):
+        try:
+            with open(table, "r") as fh:
+                next(fh)
+                for line in fh:
+                    fields = line.split()
+                    local = fields[1]
+                    if int(local.rsplit(":", 1)[1], 16) == port:
+                        return fields[9]
+        except (OSError, ValueError, IndexError, StopIteration):
+            continue
+    return None
+
+
+def program_for(port, proto):
+    inode = socket_inode(port, proto)
+    if not inode or inode == "0":
+        return None
+    target = "socket:[%s]" % inode
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        fd_dir = "/proc/%s/fd" % pid
+        try:
+            for fd in os.listdir(fd_dir):
+                try:
+                    if os.readlink(os.path.join(fd_dir, fd)) == target:
+                        with open("/proc/%s/comm" % pid) as fh:
+                            return fh.read().strip() or None
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# statistics
+# ---------------------------------------------------------------------------
+
+class Stats:
+    def __init__(self, state_dir):
+        self.path = os.path.join(state_dir, "state.json")
+        self.lock = threading.Lock()
+        self.dirty = False
+        self.data = {"date": self.today(), "blocked": 0, "apps": {},
+                     "history": []}
+        try:
+            os.makedirs(state_dir, mode=0o755, exist_ok=True)
+            with open(self.path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                self.data.update(loaded)
+        except (OSError, ValueError):
+            pass
+        self._roll()
+
+    @staticmethod
+    def today():
+        return time.strftime("%Y-%m-%d")
+
+    def _roll(self):
+        today = self.today()
+        history = [h for h in self.data.get("history", [])
+                   if isinstance(h, dict) and "date" in h]
+        if self.data.get("date") != today:
+            self.data.update(date=today, blocked=0, apps={})
+        history = [h for h in history if h["date"] != today]
+        history.append({"date": today, "blocked": self.data["blocked"]})
+        self.data["history"] = history[-7:]
+
+    def blocked(self, program):
+        with self.lock:
+            if self.data.get("date") != self.today():
+                self._roll()
+            self.data["blocked"] = int(self.data.get("blocked", 0)) + 1
+            if program:
+                apps = self.data.setdefault("apps", {})
+                apps[program] = apps.get(program, 0) + 1
+            self.data["history"][-1]["blocked"] = self.data["blocked"]
+            self.dirty = True
+
+    def flush(self, force=False):
+        with self.lock:
+            if self.data.get("date") != self.today():
+                self._roll()
+                self.dirty = True
+            if not (self.dirty or force):
+                return
+            payload = json.dumps(self.data, sort_keys=True)
+            self.dirty = False
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            log("cannot write %s: %s" % (self.path, exc))
+
+
+# ---------------------------------------------------------------------------
+# servers
+# ---------------------------------------------------------------------------
+
+class Resolver:
+    def __init__(self, lists, stats, resolv):
+        self.lists = lists
+        self.stats = stats
+        self.resolv = resolv
+
+    def answer(self, packet, client_port, proto):
+        parsed = parse_question(packet)
+        if parsed is not None and self.lists.blocked(parsed[0]):
+            self.stats.blocked(program_for(client_port, proto))
+            return nxdomain(packet, parsed[1])
+        servers = upstreams(self.resolv)
+        forward = forward_udp if proto == "udp" else forward_tcp
+        reply = forward(packet, servers) if servers else None
+        if reply is None and proto == "udp":
+            # Truncated or lost over UDP: the client retries itself.
+            return servfail(packet)
+        return reply if reply is not None else servfail(packet)
+
+
+class UDPHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        packet, sock = self.request
+        reply = self.server.resolver.answer(packet, self.client_address[1],
+                                            "udp")
+        if reply:
+            sock.sendto(reply, self.client_address)
+
+
+class TCPHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(10)
+        while True:
+            size = recv_exact(self.request, 2)
+            if size is None:
+                return
+            packet = recv_exact(self.request, struct.unpack("!H", size)[0])
+            if packet is None:
+                return
+            reply = self.server.resolver.answer(
+                packet, self.client_address[1], "tcp")
+            if not reply:
+                return
+            self.request.sendall(struct.pack("!H", len(reply)) + reply)
+
+
+class UDPServer(socketserver.ThreadingUDPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class TCPServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class UDP6Server(UDPServer):
+    address_family = socket.AF_INET6
+
+
+class TCP6Server(TCPServer):
+    address_family = socket.AF_INET6
+
+
+# ---------------------------------------------------------------------------
+# firewall
+# ---------------------------------------------------------------------------
+
+def nft_rules(port):
+    return """table inet {table} {{
+  chain nat_out {{
+    type nat hook output priority -150; policy accept;
+    meta mark {mark:#x} return
+    meta skuid {{ "tor", "i2pd" }} return
+    ip daddr 127.0.0.0/8 return
+    ip6 daddr ::1 return
+    meta nfproto ipv4 udp dport 53 dnat ip to 127.0.0.1:{port}
+    meta nfproto ipv4 tcp dport 53 dnat ip to 127.0.0.1:{port}
+    meta nfproto ipv6 udp dport 53 dnat ip6 to [::1]:{port}
+    meta nfproto ipv6 tcp dport 53 dnat ip6 to [::1]:{port}
+  }}
+}}
+""".format(table=TABLE, mark=MARK, port=port)
+
+
+def nft_delete():
+    subprocess.run(["nft", "delete", "table", "inet", TABLE],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def nft_install(port):
+    nft_delete()
+    rules = nft_rules(port)
+    # A user listed in the rules may not exist on every system.
+    errors = []
+    for attempt in (rules, rules.replace(
+            '    meta skuid { "tor", "i2pd" } return\n', "")):
+        proc = subprocess.run(["nft", "-f", "-"], input=attempt, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.returncode == 0:
+            return True
+        errors.append(proc.stderr.strip())
+    for error in errors:
+        log("nft: " + error)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--no-firewall", action="store_true",
+                        help="do not install the nftables redirect (testing)")
+    parser.add_argument("--state-dir", default=STATE_DIR)
+    parser.add_argument("--resolv", default=RESOLV)
+    parser.add_argument("--blocklist", action="append",
+                        help="replace the default blocklists (repeatable)")
+    parser.add_argument("--allowlist", default=ALLOWLIST)
+    args = parser.parse_args()
+    global USE_MARK
+    USE_MARK = not args.no_firewall
+
+    lists = Lists(args.blocklist or BLOCKLISTS, args.allowlist)
+    if not lists.block:
+        log("warning: the blocklist is empty")
+    stats = Stats(args.state_dir)
+    resolver = Resolver(lists, stats, args.resolv)
+
+    servers = []
+    for cls, addr in ((UDPServer, "127.0.0.1"), (TCPServer, "127.0.0.1"),
+                      (UDP6Server, "::1"), (TCP6Server, "::1")):
+        try:
+            server = cls((addr, args.port),
+                         UDPHandler if "UDP" in cls.__name__ else TCPHandler)
+        except OSError as exc:
+            if addr == "::1":  # IPv6 disabled: IPv4 alone is fine
+                log("not listening on [::1]:%d: %s" % (args.port, exc))
+                continue
+            log("cannot listen on %s:%d: %s" % (addr, args.port, exc))
+            return 1
+        server.resolver = resolver
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    if not args.no_firewall and not nft_install(args.port):
+        log("cannot install the DNS redirect; exiting")
+        return 1
+
+    stop = threading.Event()
+
+    def on_signal(_signum, _frame):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    stats.flush(force=True)
+    log("blocking %d names, listening on port %d" % (len(lists.block),
+                                                      args.port))
+    try:
+        while not stop.wait(3):
+            stats.flush()
+    finally:
+        if not args.no_firewall:
+            nft_delete()
+        stats.flush()
+        for server in servers:
+            server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

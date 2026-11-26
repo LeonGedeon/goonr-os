@@ -1,0 +1,8 @@
+# Tracker/ad blocking DNS forwarder (TRACKER_BLOCK in /etc/privacy/privacy.conf).
+# Not enabled by itself: `privacy-mode apply` starts or stops it, so the
+# setting is the single source of truth.  The process installs its nftables
+# redirect (table inet goonr_dnsblock) on start and removes it on stop.
+type            = process
+command         = /usr/local/bin/goonr-dnsblock
+smooth-recovery = true
+logfile         = /var/log/dinit/goonr-dnsblock.log

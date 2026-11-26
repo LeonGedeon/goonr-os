@@ -1,0 +1,2 @@
+# Domains that must never be blocked, one per line (subdomains included).
+# Restart the blocker after editing:  sudo dinitctl restart goonr-dnsblock

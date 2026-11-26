@@ -1,10 +1,10 @@
 ---
 live-session:
-  user: artix
+  user: goonros
   # Stock live password.  LUKS is the security boundary; change this on the
   # first persistent boot (see privacy/README.md) if the running session
   # itself should require a secret.
-  password: artix
+  password: goonros
   autologin: true
   use-xlibre: false
   services:
@@ -24,7 +24,12 @@ rootfs:
     - connman
     - connman-gtk
     - epiphany
+    # system info banner, shown by /etc/skel/.bashrc on interactive shells
+    - fastfetch
     - gnome-keyring
+    # geolocation for Epiphany & co: only the static source privacy-mode
+    # feeds (/etc/geoclue/conf.d/90-goonr.conf disables the real ones)
+    - geoclue
     - i2pd
     - leafpad
     - librewolf
@@ -34,6 +39,8 @@ rootfs:
     - ntp
     - lightdm-gtk-greeter
     - pavucontrol
+    # goonr-privacy-widget (GTK3 via PyGObject) and goonr-dnsblock (python3)
+    - python-gobject
     - tor
     - torbrowser-launcher
     - xfce4

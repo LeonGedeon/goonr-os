@@ -37,14 +37,14 @@ def find_iso():
     if env:
         return env
     found = sorted(glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
-                                          "artix-xfce-dinit-*.iso")))
+                                          "goonros-xfce-dinit-*.iso")))
     if not found:
         raise SystemExit("no ISO found under iso/xfce/; set ISO=...")
     return found[-1]
 
 
 def iso_label(iso):
-    return os.environ.get("ISO_LABEL", "ARTIX_202611")
+    return os.environ.get("ISO_LABEL", "GOONROS_202611")
 
 
 def prepare_boot_files(iso):
@@ -168,7 +168,7 @@ class VM:
                 # busy (e.g. right after a service restart); resend the marker.
                 self.send(tagline)
 
-    def login(self, user="artix", password="artix"):
+    def login(self, user="goonros", password="goonros"):
         self.wait("login:", timeout=240)
         self.line(user, 1.0)
         self.wait("Password:", timeout=60)
@@ -301,7 +301,7 @@ def main():
               "/etc/dinit.d/connmand /etc/connman/main.conf /etc/tor/torrc")
         vm.sh("sudo ls -l /etc/sudoers.d/20-privacy; "
               "sudo visudo -cf /etc/sudoers.d/20-privacy")
-        vm.sh("sudo su -s /bin/sh artix -c 'sudo -n /usr/local/bin/privacy-mode get TOR_MODE'")
+        vm.sh("sudo su -s /bin/sh goonros -c 'sudo -n /usr/local/bin/privacy-mode get TOR_MODE'")
 
         print("\n===== DONE =====")
         vm.log.write(b"\n#### sync; sudo poweroff\n")

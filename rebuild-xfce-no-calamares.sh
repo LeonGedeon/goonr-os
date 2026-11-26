@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuild the Artix xfce (dinit) live ISO.
+# Rebuild the GoonR OS xfce (dinit) live ISO.
 #
 # This used to delete buildiso/.../livefs itself and call buildiso directly.
 # Run without root that printed hundreds of "Permission denied" errors; run on

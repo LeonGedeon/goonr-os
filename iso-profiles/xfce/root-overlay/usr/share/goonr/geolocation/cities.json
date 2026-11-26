@@ -1,0 +1,12 @@
+{
+  "comment": "Short city list for the Fake geolocation toggle. Coordinates are deliberately rounded to about 1 km so the fake location is not a precise fingerprint.",
+  "default": "random",
+  "cities": [
+    { "key": "reykjavik", "name": "Reykjavík", "lat": 64.1466, "lon": -21.9426, "accuracy": 1000 },
+    { "key": "zurich",    "name": "Zurich",    "lat": 47.3769, "lon": 8.5417,   "accuracy": 1000 },
+    { "key": "toronto",   "name": "Toronto",   "lat": 43.6532, "lon": -79.3832, "accuracy": 1000 },
+    { "key": "singapore", "name": "Singapore", "lat": 1.3521,  "lon": 103.8198, "accuracy": 1000 },
+    { "key": "sydney",    "name": "Sydney",    "lat": -33.8688, "lon": 151.2093, "accuracy": 1000 },
+    { "key": "saopaulo",  "name": "São Paulo", "lat": -23.5505, "lon": -46.6333, "accuracy": 1000 }
+  ]
+}

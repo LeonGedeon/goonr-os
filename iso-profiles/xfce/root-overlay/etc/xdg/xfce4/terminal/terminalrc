@@ -1,0 +1,5 @@
+[Configuration]
+# GoonR OS: a slightly larger default window than xfce4-terminal's 80x24, so
+# the fastfetch banner (36-column logo + info) does not wrap or clip.
+MiscDefaultGeometry=100x30
+MiscInheritGeometry=FALSE

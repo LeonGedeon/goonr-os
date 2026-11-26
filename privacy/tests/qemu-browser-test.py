@@ -7,13 +7,19 @@ I2P=on, I2P_DIRECT_IN_SYSTEM_MODE=no.  i2pd must therefore be running and its
 HTTP proxy must listen on 127.0.0.1:4444.
 
 Checks:
-  B1  files, profile prefs and the I2P menu entry are present;
-  B2  LibreWolf really starts with the I2P profile (headless screenshot), and
-      the wrapper reinstalls user.js;
-  B3  the profile pins HTTP/HTTPS to 127.0.0.1:4444 with no direct fallback;
+  B1  files, profile prefs, policies and the I2P menu entry are present;
+  B2  LibreWolf really starts with the isolated I2P profile (headless
+      screenshot); the launcher seeds user.js once and later launches preserve
+      a user edit instead of overwriting it;
+  B3  the launcher passes the dedicated profile and --no-remote;
   B4  torbrowser-privacy launches the per-user bundle torbrowser-launcher
       installs, with TOR_SKIP_LAUNCH only in system mode;
   B5  a missing bundle falls back to torbrowser-launcher;
+  B7b I2P Search is rendered in the real I2P app tree with a fresh profile
+      (headless screenshot) and requested directly through the proxy, where
+      the result page must contain result blocks; the fresh profile avoids
+      the stale lock left by B2b's timed-out clearnet run; an upstream outage
+      is reported but does not fail the suite;
   B6  the I2P browser refuses to start when i2pd is not running;
   B7  i2pd really reaches I2P: reseed delivered router infos (netDb >= 25
       and no "Give up"), the router console shows known routers, a non
@@ -58,7 +64,7 @@ def find_iso():
     if env:
         return env
     found = sorted(glob.glob(os.path.join(WORKSPACE, "iso", "xfce",
-                                          "artix-xfce-dinit-*.iso")))
+                                          "goonros-xfce-dinit-*.iso")))
     if not found:
         raise SystemExit("no ISO found under iso/xfce/; set ISO=...")
     return found[-1]
@@ -90,7 +96,7 @@ def prepare_boot_files(iso):
 
 ISO = find_iso()
 prepare_boot_files(ISO)
-LABEL = os.environ.get("ISO_LABEL", "ARTIX_202611")
+LABEL = os.environ.get("ISO_LABEL", "GOONROS_202611")
 
 QEMU = [
     "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "3072",
@@ -189,7 +195,7 @@ class VM:
                     raise
                 self.send(tagline)
 
-    def login(self, user="artix", password="artix"):
+    def login(self, user="goonros", password="goonros"):
         self.wait("login:", timeout=240)
         self.line(user, 1.0)
         self.wait("Password:", timeout=60)
@@ -327,35 +333,48 @@ def main():
               "done; sudo ss -ltn | grep 4444; pgrep -af i2pd")
 
         print("\n===== B1: files, profile prefs and menu entry =====")
-        vm.sh("echo ===B1===; ls -l /usr/local/bin/i2p-browser "
+        vm.sh("echo ===B1===; ls -l /usr/local/bin/librewolf-i2p "
+              "/usr/local/bin/i2p-browser "
               "/usr/local/bin/torbrowser-privacy "
-              "/usr/local/share/i2p-browser/user.js "
-              "/usr/share/applications/i2p-browser.desktop")
-        vm.sh("stat -c '%a %n' /usr/local/bin/i2p-browser "
+              "/usr/share/goonr/librewolf-i2p/user.js "
+              "/usr/share/goonr/librewolf-i2p/policies.json "
+              "/usr/share/applications/librewolf-i2p.desktop "
+              "/etc/skel/Desktop/librewolf-i2p.desktop")
+        vm.sh("stat -c '%a %n' /usr/local/bin/librewolf-i2p "
               "/usr/local/bin/torbrowser-privacy "
-              "/usr/local/share/i2p-browser/user.js")
+              "/usr/share/goonr/librewolf-i2p/user.js "
+              "/etc/skel/Desktop/librewolf-i2p.desktop")
         vm.sh("grep -E 'network.proxy.(type|http|http_port|ssl|ssl_port|"
-              "no_proxies_on|share_proxy_settings|failover_direct)' "
-              "/usr/local/share/i2p-browser/user.js")
+              "no_proxies_on|allow_hijacking_localhost|share_proxy_settings|"
+              "failover_direct)' /usr/share/goonr/librewolf-i2p/user.js")
         vm.sh("grep -E 'http3|altsvc|peerconnection.enabled|network.trr.mode|"
-              "network.preconnect' /usr/local/share/i2p-browser/user.js")
+              "network.preconnect|safebrowsing|telemetry' "
+              "/usr/share/goonr/librewolf-i2p/user.js")
+        vm.sh("grep -E 'I2P Search|/search\\?q=|WebsiteFilter|b32\\.i2p' "
+              "/usr/share/goonr/librewolf-i2p/policies.json")
         vm.sh("grep -E '^(Name|Exec|Icon|Categories)=' "
-              "/usr/share/applications/i2p-browser.desktop")
+              "/usr/share/applications/librewolf-i2p.desktop")
 
         print("\n===== B2: LibreWolf starts with the I2P profile =====")
-        vm.sh("rm -rf \"$HOME/.local/share/i2p-browser\"; "
-              "timeout 120 i2p-browser --headless "
+        vm.sh("rm -rf \"$HOME/.local/share/librewolf-i2p\"; "
+              "timeout 120 librewolf-i2p --headless "
               "--screenshot /tmp/i2p-browser.png about:blank "
               ">/tmp/i2p-launch.log 2>&1; echo launch-rc=$?; "
               "tail -n 20 /tmp/i2p-launch.log", timeout=180)
         vm.sh("ls -l /tmp/i2p-browser.png; "
-              "ls -l \"$HOME/.local/share/i2p-browser/profile/user.js\"")
+              "ls -l \"$HOME/.local/share/librewolf-i2p/profile/user.js\"; "
+              "ls -l \"$HOME/.local/share/librewolf-i2p/app/distribution/policies.json\"")
         vm.sh("grep -E 'network.proxy.(type|http_port|failover_direct)' "
-              "\"$HOME/.local/share/i2p-browser/profile/user.js\"")
+              "\"$HOME/.local/share/librewolf-i2p/profile/user.js\"")
         vm.sh("pgrep -af librewolf || echo 'no librewolf process left'")
+        vm.sh("echo '// persisted-user-edit' >> \"$HOME/.local/share/librewolf-i2p/profile/user.js\"; "
+              "LIBREWOLF=/bin/true librewolf-i2p >/dev/null 2>&1; "
+              "grep -q 'persisted-user-edit' "
+              "\"$HOME/.local/share/librewolf-i2p/profile/user.js\" && "
+              "echo profile-preserved || echo profile-overwritten")
 
         print("\n===== B2b: the I2P profile cannot reach clearnet =====")
-        vm.sh("echo ===B2b===; timeout 90 i2p-browser --headless --dump-dom "
+        vm.sh("echo ===B2b===; timeout 90 librewolf-i2p --headless --dump-dom "
               "http://example.com >/tmp/clearnet.dom 2>/tmp/clearnet.err; "
               "echo dom-rc=$?; wc -c /tmp/clearnet.dom; "
               "grep -c 'Example Domain' /tmp/clearnet.dom || "
@@ -369,10 +388,10 @@ def main():
         vm.sh("echo ===B3===; cat > /tmp/fake-librewolf <<'EOF'\n"
               "#!/bin/sh\nprintf '%s\\n' \"$@\" > /tmp/i2p-argv.txt\nEOF\n"
               "chmod +x /tmp/fake-librewolf; "
-              "LIBREWOLF=/tmp/fake-librewolf i2p-browser --menu-test; "
+              "LIBREWOLF=/tmp/fake-librewolf librewolf-i2p --menu-test; "
               "cat /tmp/i2p-argv.txt")
         vm.sh("grep -qx -- '--no-remote' /tmp/i2p-argv.txt && echo no-remote-ok; "
-              "grep -q 'i2p-browser/profile' /tmp/i2p-argv.txt && echo profile-ok")
+              "grep -q 'librewolf-i2p/profile' /tmp/i2p-argv.txt && echo profile-ok")
 
         print("\n===== B4: torbrowser-privacy uses the real bundle path =====")
         vm.sh("echo ===B4===; TBB=\"$HOME/.local/share/torbrowser/tbb/"
@@ -406,10 +425,32 @@ def main():
         print("\n===== B7: i2pd really reaches I2P =====")
         i2p_ok = wait_for_i2p(vm, timeout=600)
 
+        print("\n===== B7b: I2P Search through the I2P profile =====")
+        # The search engine is an external service; report a failure without
+        # failing the whole suite, but require result blocks for a pass line.
+        vm.sh("echo ===B7b===; rm -f /tmp/i2psearch.png; "
+              "rm -rf /tmp/i2psearch-profile; mkdir -p /tmp/i2psearch-profile; "
+              "cp /usr/share/goonr/librewolf-i2p/user.js "
+              "/tmp/i2psearch-profile/user.js; "
+              "timeout 240 \"$HOME/.local/share/librewolf-i2p/app/librewolf\" "
+              "--headless --no-remote --profile /tmp/i2psearch-profile "
+              "--screenshot /tmp/i2psearch.png "
+              "'http://6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p/search?q=i2p' "
+              ">/tmp/i2psearch.log 2>&1; echo search-rc=$?; "
+              "for i in $(seq 1 30); do [ -s /tmp/i2psearch.png ] && break; "
+              "sleep 1; done; ls -l /tmp/i2psearch.png 2>&1; "
+              "tail -n 5 /tmp/i2psearch.log", timeout=320)
+        vm.sh("curl -sS --max-time 90 --proxy http://127.0.0.1:4444 "
+              "'http://6tsr6ywacpcbec7ladmoenskxljz5lkkw6y2bsfplaiyb2whawmq.b32.i2p/search?q=i2p' "
+              "-o /tmp/i2psearch-proxy.html "
+              "-w 'i2psearch-proxy-http=%{http_code}\\n'; "
+              "grep -c 'result-block' /tmp/i2psearch-proxy.html || true; "
+              "head -c 160 /tmp/i2psearch-proxy.html; echo")
+
         print("\n===== B6: I2P browser refuses without i2pd =====")
         vm.sh("echo ===B6===; sudo privacy-mode set TOR_MODE system; "
               "sleep 3; sudo dinitctl status i2pd; "
-              "LIBREWOLF=/tmp/fake-librewolf i2p-browser; echo refused-rc=$?")
+              "LIBREWOLF=/tmp/fake-librewolf librewolf-i2p; echo refused-rc=$?")
         vm.sh("sudo privacy-mode set TOR_MODE browsers; "
               "for i in $(seq 1 30); do "
               "sudo ss -ltn | grep -q '127.0.0.1:4444 ' && break; sleep 2; "
