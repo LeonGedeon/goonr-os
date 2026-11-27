@@ -16,6 +16,18 @@ window {
     box-shadow: 0 10px 28px alpha(@shadow, 0.22);
 }
 
+/* Style: translucent card, lighter border. */
+.card.glass {
+    background-color: alpha(@surface, 0.78);
+    border: 1px solid alpha(@outline_variant, 0.32);
+    box-shadow: 0 10px 28px alpha(@shadow, 0.30);
+}
+
+/* Style: tighter layout (padding is reduced by the Python code). */
+.card.compact .counter {
+    font-size: 32px;
+}
+
 /* Header ---------------------------------------------------------------- */
 
 .header-icon {
@@ -51,6 +63,27 @@ window {
     color: @error;
     font-size: 12px;
     font-weight: 600;
+}
+
+.customize-button {
+    background: none;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    min-width: 32px;
+    min-height: 32px;
+    border-radius: 16px;
+    color: @on_surface_variant;
+}
+
+.customize-button:hover {
+    background-color: @surface_container_highest;
+}
+
+.customize-button image {
+    color: @on_surface_variant;
 }
 
 /* Stats ----------------------------------------------------------------- */
@@ -243,6 +276,166 @@ popover modelbutton.city-current label {
     color: @on_surface_variant;
     font-size: 11px;
     font-weight: 700;
+}
+
+/* Customize popover ----------------------------------------------------- */
+
+.customize-popover scrolledwindow,
+.customize-popover viewport {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+.popover-section {
+    color: @on_surface_variant;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.customize-label {
+    color: @on_surface;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.customize-hint {
+    color: @on_surface_variant;
+    font-size: 11px;
+    font-weight: 500;
+}
+
+.popover-divider {
+    background-color: alpha(@outline_variant, 0.7);
+    min-height: 1px;
+    margin: 4px 0;
+}
+
+.pill-button {
+    background-color: @primary_container;
+    background-image: none;
+    border: none;
+    border-radius: 18px;
+    box-shadow: none;
+    padding: 7px 14px;
+    min-height: 22px;
+}
+
+.pill-button:hover {
+    background-color: alpha(@primary, 0.16);
+}
+
+.pill-button label,
+.pill-button image {
+    color: @on_primary_container;
+}
+
+.pill-button:disabled {
+    opacity: 0.45;
+}
+
+.segmented {
+    background-color: @surface_container_highest;
+    border-radius: 12px;
+    padding: 2px;
+}
+
+.segmented button {
+    background: none;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 10px;
+    padding: 4px 6px;
+    min-height: 20px;
+}
+
+.segmented button label {
+    color: @on_surface_variant;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.segmented button:hover {
+    background-color: alpha(@on_surface, 0.06);
+}
+
+.segmented button:checked {
+    background-color: @primary_container;
+}
+
+.segmented button:checked label {
+    color: @on_primary_container;
+}
+
+.segmented button:disabled {
+    opacity: 0.45;
+}
+
+/* Round palette swatches.  The background/border colours come from the
+ * per-palette classes generated in Python (.swatch-blue, .swatch-blue-dark,
+ * ...) because this file must not contain literal colours. */
+.swatch {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 16px;
+    background-image: none;
+    box-shadow: none;
+    outline: none;
+}
+
+.swatch image {
+    color: @on_primary;
+}
+
+.swatch.swatch-active {
+    box-shadow: 0 0 0 2px @primary;
+}
+
+.opacity-scale trough {
+    background-color: @surface_container_highest;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 3px;
+    min-height: 6px;
+}
+
+.opacity-scale highlight {
+    background-color: @primary;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 3px;
+}
+
+.opacity-scale slider {
+    background-color: @primary;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    min-width: 14px;
+    min-height: 14px;
+    border-radius: 7px;
+}
+
+.reset-button {
+    background: none;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 10px;
+    padding: 6px 8px;
+    color: @primary;
+    font-weight: 600;
+}
+
+.reset-button:hover {
+    background-color: alpha(@primary, 0.10);
 }
 
 /* Footer ---------------------------------------------------------------- */

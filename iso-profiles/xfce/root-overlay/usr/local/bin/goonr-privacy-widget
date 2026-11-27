@@ -15,13 +15,22 @@ reverted and shown as an error.
 
 The card can be dragged anywhere with the left mouse button, resized from
 its edges or the grip in the bottom-right corner, and right-clicked for a
-menu: colour palette (Blue / White / Grey), lock, reset, hide.  Position,
-size, palette and lock are saved to $XDG_CONFIG_HOME/goonr/privacy-widget.json.
+menu: colour palette, mode (Auto / Light / Dark), style (Solid / Glass /
+Compact), opacity, lock, reset, hide.  The round button at the right end of
+the header opens a "Customize" popover with the same options plus
+drag-to-move and drag-to-resize handles and S / M / L size presets.
+
+Position, size, palette, mode, style, opacity and lock are saved to
+$XDG_CONFIG_HOME/goonr/privacy-widget.json.  `mode` follows the GTK theme
+when set to "auto"; `GOONR_WIDGET_THEME` still overrides it.  `style` picks
+the solid card, a translucent glass card or a compact layout.
 
 Development / screenshots: run with GOONR_WIDGET_MOCK=1 so nothing on the
 host is touched (no config is written unless GOONR_WIDGET_CONFIG is set).
 GOONR_WIDGET_THEME=light|dark forces a palette variant and
-GOONR_WIDGET_PALETTE=<name> forces a palette.
+GOONR_WIDGET_PALETTE=<name> forces a palette.  GOONR_WIDGET_FOCUS=1 keeps
+the window focused for screenshots; GOONR_WIDGET_OPEN_CITY=1 and
+GOONR_WIDGET_OPEN_CUSTOMIZE=1 open the popovers on startup.
 
 No pycairo is available in the ISO, so the M3 switch is a styled Gtk.Switch
 with a check-image overlay and the sparkline is a row of CSS boxes.
@@ -63,6 +72,15 @@ WINDOW_HEIGHT = 500
 # Pointer distance from the window edge that starts a resize.  The card has a
 # 12 px transparent margin, so this is the margin plus a few px of the card.
 RESIZE_EDGE = 16
+
+SIZE_PRESETS = (
+    ("S", "Small", 340, 420),
+    ("M", "Medium", 404, 500),
+    ("L", "Large", 480, 600),
+)
+MODES = (("auto", "Auto"), ("light", "Light"), ("dark", "Dark"))
+STYLES = (("solid", "Solid"), ("glass", "Glass"), ("compact", "Compact"))
+OPACITY_STEPS = (60, 70, 80, 90, 100)
 
 
 def config_path():
@@ -125,10 +143,31 @@ def load_json(path):
         return json.load(handle)
 
 
-def is_dark_theme():
+def normalize_choice(value, allowed, default):
+    return value if value in allowed else default
+
+
+def clamp_int(value, default, low, high):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return min(high, max(low, number))
+
+
+def is_dark_theme(mode="auto"):
+    """Effective dark/light state.
+
+    GOONR_WIDGET_THEME overrides everything, then the widget's own `mode`
+    setting, then the GTK theme.
+    """
     forced = os.environ.get("GOONR_WIDGET_THEME", "").lower()
     if forced in ("light", "dark"):
         return forced == "dark"
+    if mode == "dark":
+        return True
+    if mode == "light":
+        return False
     settings = Gtk.Settings.get_default()
     if settings is None:
         return False
@@ -522,12 +561,26 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         self._placed = False
         self._save_source = 0
         self._cursor_edge = "unset"
+        self._customize_popover = None
+        self._customize = {}
+        self._updating_customize = False
+        self.customize_button = None
+        self.card = None
+        self.content = None
+        self.stats_inner = None
+        self.spark = None
+        self.vspaces = []
+        self.row_boxes = []
 
         self.set_decorated(False)
         self.set_resizable(True)
         self.set_default_size(
             self._int_config("width", WINDOW_WIDTH, 200, 4000),
             self._int_config("height", WINDOW_HEIGHT, 200, 4000))
+        # The S preset uses a slightly tighter layout so 340x420 fits the
+        # content's minimum size.  M/L keep the original spacing.
+        self._small = (self._int_config("height", WINDOW_HEIGHT, 200, 4000)
+                       < 460)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
@@ -540,8 +593,9 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         self.stick()
 
         screen = self.get_screen()
+        self.composited = bool(screen.is_composited())
         visual = screen.get_rgba_visual()
-        if visual and screen.is_composited():
+        if visual and self.composited:
             self.set_visual(visual)
             self.set_app_paintable(True)
 
@@ -559,6 +613,8 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         self.connect("leave-notify-event", self._on_leave)
         self.connect("configure-event", self._on_configure)
         self._build()
+        self.apply_style()
+        self.apply_opacity()
         self.backend.connect("state-changed", self._on_state)
         self._on_state()
 
@@ -571,6 +627,7 @@ class PrivacyWindow(Gtk.ApplicationWindow):
     def _build(self):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         card.get_style_context().add_class("card")
+        self.card = card
         card.set_margin_top(12)
         card.set_margin_bottom(12)
         card.set_margin_start(12)
@@ -594,6 +651,7 @@ class PrivacyWindow(Gtk.ApplicationWindow):
             self._screenshot_bg_provider = provider
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.content = content
         content.set_margin_top(24)
         content.set_margin_bottom(20)
         content.set_margin_start(24)
@@ -601,9 +659,12 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         card.pack_start(content, True, True, 0)
 
         content.pack_start(self._header(), False, False, 0)
-        content.pack_start(vspace(18), False, False, 0)
+        for _ in range(2):
+            gap = vspace(18)
+            self.vspaces.append(gap)
+        content.pack_start(self.vspaces[0], False, False, 0)
         content.pack_start(self._stats(), False, False, 0)
-        content.pack_start(vspace(18), False, False, 0)
+        content.pack_start(self.vspaces[1], False, False, 0)
         content.pack_start(self._rows(), False, False, 0)
         content.pack_start(Gtk.Box(), True, True, 0)
         footer = Gtk.Label(label="GoonR OS")
@@ -682,12 +743,31 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         text.pack_start(title, False, False, 0)
         text.pack_start(self.status, False, False, 0)
         header.pack_start(text, True, True, 0)
+
+        self.customize_button = self._customize_button()
+        header.pack_end(self.customize_button, False, False, 0)
         return header
+
+    def _customize_button(self):
+        theme = Gtk.IconTheme.get_default()
+        icon_name = "applications-graphics-symbolic"
+        if theme is not None and not theme.has_icon(icon_name):
+            icon_name = "preferences-system-symbolic"
+        button = Gtk.Button()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        button.get_style_context().add_class("customize-button")
+        button.set_tooltip_text("Customize widget")
+        button.set_halign(Gtk.Align.CENTER)
+        button.set_valign(Gtk.Align.CENTER)
+        button.add(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.BUTTON))
+        button.connect("clicked", self._open_customize_popover)
+        return button
 
     def _stats(self):
         stats = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         stats.get_style_context().add_class("stats-card")
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.stats_inner = inner
         inner.set_margin_top(16)
         inner.set_margin_bottom(16)
         inner.set_margin_start(16)
@@ -760,6 +840,7 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         row.set_margin_top(9)
         row.set_margin_bottom(9)
+        self.row_boxes.append(row)
 
         icon_box = Gtk.Box()
         icon_box.get_style_context().add_class(icon_class)
@@ -777,6 +858,8 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         title = Gtk.Label(label=title_text, xalign=0)
         title.get_style_context().add_class("row-title")
         title.set_halign(Gtk.Align.START)
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_max_width_chars(26)
         subtitle = Gtk.Label(label=subtitle_text, xalign=0)
         subtitle.get_style_context().add_class("row-sub")
         subtitle.set_halign(Gtk.Align.START)
@@ -991,6 +1074,349 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         popover.popdown()
         self.backend.set_city(key)
 
+    # -- customize popover -------------------------------------------------
+
+    def _popover_section(self, text):
+        label = Gtk.Label(label=text, xalign=0)
+        label.get_style_context().add_class("popover-section")
+        label.set_margin_top(4)
+        label.set_margin_start(2)
+        return label
+
+    def _segmented(self, options, callback, store):
+        """Three linked flat radio buttons; `store` keeps key -> button."""
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box.get_style_context().add_class("segmented")
+        group = None
+        buttons = {}
+        for key, label in options:
+            button = Gtk.RadioButton.new_with_label_from_widget(group, label)
+            group = button
+            button.set_mode(False)
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.connect("toggled", callback, key)
+            box.pack_start(button, True, True, 0)
+            buttons[key] = button
+        self._customize[store] = buttons
+        return box
+
+    def _pill_button(self, icon_name, label):
+        button = Gtk.Button()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        button.get_style_context().add_class("pill-button")
+        inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        inner.set_halign(Gtk.Align.CENTER)
+        inner.pack_start(Gtk.Image.new_from_icon_name(
+            icon_name, Gtk.IconSize.BUTTON), False, False, 0)
+        inner.pack_start(Gtk.Label(label=label), False, False, 0)
+        button.add(inner)
+        return button
+
+    def _open_customize_popover(self, _button=None):
+        if self._customize_popover is not None:
+            self._customize_popover.popdown()
+            return
+        app = self.get_application()
+        popover = Gtk.Popover.new(self.customize_button)
+        popover.get_style_context().add_class("customize-popover")
+        popover.set_position(Gtk.PositionType.BOTTOM)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer.set_margin_top(8)
+        outer.set_margin_bottom(8)
+        outer.set_margin_start(8)
+        outer.set_margin_end(8)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_max_content_height(480)
+        scroller.set_propagate_natural_height(True)
+        outer.pack_start(scroller, True, True, 0)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_size_request(250, -1)
+        scroller.add(box)
+
+        move = self._pill_button("view-fullscreen-symbolic", "Move")
+        move.connect("button-press-event", self._on_customize_move)
+        box.pack_start(move, False, False, 0)
+        self._customize["move"] = move
+
+        resize = self._pill_button("view-restore-symbolic", "Resize")
+        resize.connect("realize", self._on_resize_button_realize)
+        resize.connect("button-press-event", self._on_customize_resize)
+        box.pack_start(resize, False, False, 0)
+        self._customize["resize"] = resize
+
+        presets = self._segmented(
+            [(key, key) for key, _name, _w, _h in SIZE_PRESETS],
+            self._on_preset_toggled, "presets")
+        for button, (_key, name, width, height) in zip(
+                self._customize["presets"].values(), SIZE_PRESETS):
+            button.set_tooltip_text("{} — {} × {}".format(name, width, height))
+        box.pack_start(presets, False, False, 0)
+
+        box.pack_start(self._popover_section("Colour palette"),
+                       False, False, 0)
+        grid = Gtk.Grid()
+        grid.set_column_spacing(8)
+        grid.set_row_spacing(8)
+        grid.set_halign(Gtk.Align.START)
+        for index, (key, name) in enumerate(app.palette_choices()):
+            swatch = Gtk.Button()
+            swatch.set_relief(Gtk.ReliefStyle.NONE)
+            swatch.get_style_context().add_class("swatch")
+            swatch.set_tooltip_text(name)
+            check = Gtk.Image.new_from_icon_name("object-select-symbolic",
+                                                 Gtk.IconSize.MENU)
+            check.set_halign(Gtk.Align.CENTER)
+            check.set_valign(Gtk.Align.CENTER)
+            swatch.add(check)
+            swatch.connect("clicked", self._on_swatch_clicked, key)
+            grid.attach(swatch, index % 5, index // 5, 1, 1)
+            self._customize["swatch:" + key] = swatch
+            self._customize["check:" + key] = check
+        self._customize["grid"] = grid
+        box.pack_start(grid, False, False, 0)
+
+        box.pack_start(self._popover_section("Mode"), False, False, 0)
+        box.pack_start(self._segmented(MODES, self._on_mode_toggled, "mode"),
+                       False, False, 0)
+
+        box.pack_start(self._popover_section("Style"), False, False, 0)
+        box.pack_start(self._segmented(STYLES, self._on_style_toggled, "style"),
+                       False, False, 0)
+
+        opacity_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        opacity_row.set_margin_top(2)
+        opacity_label = Gtk.Label(label="Opacity", xalign=0)
+        opacity_label.get_style_context().add_class("customize-label")
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,
+                                         60, 100, 1)
+        scale.set_draw_value(False)
+        scale.set_increments(1, 5)
+        scale.set_hexpand(True)
+        scale.get_style_context().add_class("opacity-scale")
+        scale.connect("value-changed", self._on_opacity_changed)
+        value_label = Gtk.Label(label="100 %", xalign=1)
+        value_label.get_style_context().add_class("customize-hint")
+        value_label.set_size_request(38, -1)
+        opacity_row.pack_start(opacity_label, False, False, 0)
+        opacity_row.pack_start(scale, True, True, 0)
+        opacity_row.pack_start(value_label, False, False, 0)
+        box.pack_start(opacity_row, False, False, 0)
+        self._customize["opacity_row"] = opacity_row
+        self._customize["opacity_scale"] = scale
+        self._customize["opacity_value"] = value_label
+
+        divider = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        divider.get_style_context().add_class("popover-divider")
+        divider.set_margin_top(4)
+        box.pack_start(divider, False, False, 0)
+
+        lock_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lock_label = Gtk.Label(label="Lock position and size", xalign=0)
+        lock_label.get_style_context().add_class("customize-label")
+        lock = Gtk.Switch()
+        lock.set_valign(Gtk.Align.CENTER)
+        lock.connect("state-set", self._on_lock_state_set)
+        lock_row.pack_start(lock_label, True, True, 0)
+        lock_row.pack_end(lock, False, False, 0)
+        box.pack_start(lock_row, False, False, 0)
+        self._customize["lock"] = lock
+
+        reset = Gtk.Button(label="Reset look and position")
+        reset.set_relief(Gtk.ReliefStyle.NONE)
+        reset.get_style_context().add_class("reset-button")
+        reset.connect("clicked", lambda _button: self.reset_all())
+        box.pack_start(reset, False, False, 0)
+
+        popover.add(outer)
+        self._customize_popover = popover
+        popover.connect("closed", self._on_customize_closed)
+        outer.show_all()
+        opacity_row.set_visible(self.composited)
+        self.refresh_customize()
+        popover.popup()
+
+    def _on_customize_closed(self, _popover):
+        self._customize_popover = None
+        self._customize = {}
+
+    def _on_resize_button_realize(self, button):
+        window = button.get_window()
+        if window is not None:
+            window.set_cursor(Gdk.Cursor.new_from_name(
+                self.get_display(), "se-resize"))
+
+    def _on_customize_move(self, _button, event):
+        return self._start_customize_drag(True, event)
+
+    def _on_customize_resize(self, _button, event):
+        return self._start_customize_drag(False, event)
+
+    def _start_customize_drag(self, move, event):
+        if event.type != Gdk.EventType.BUTTON_PRESS or event.button != 1:
+            return False
+        if self.config.get("locked", False):
+            return True
+        popover = self._customize_popover
+        if popover is not None:
+            popover.popdown()
+        if move:
+            self.begin_move_drag(event.button, int(event.x_root),
+                                 int(event.y_root), event.time)
+        else:
+            self.begin_resize_drag(Gdk.WindowEdge.SOUTH_EAST, event.button,
+                                   int(event.x_root), int(event.y_root),
+                                   event.time)
+        return True
+
+    def _on_preset_toggled(self, button, key):
+        if self._updating_customize or not button.get_active():
+            return
+        for preset, _name, width, height in SIZE_PRESETS:
+            if preset == key:
+                self._small = preset == "S"
+                self.apply_style()
+                self.resize(width, height)
+                GLib.timeout_add(120, self._save_geometry)
+                break
+
+    def _on_swatch_clicked(self, _button, key):
+        self.get_application().apply_palette(key, save=True)
+
+    def _on_mode_toggled(self, button, mode):
+        if self._updating_customize or not button.get_active():
+            return
+        self.get_application().set_mode(mode)
+
+    def _on_style_toggled(self, button, style):
+        if self._updating_customize or not button.get_active():
+            return
+        self.get_application().set_style(style)
+
+    def _on_opacity_changed(self, scale):
+        if self._updating_customize:
+            return
+        value = int(round(scale.get_value()))
+        label = self._customize.get("opacity_value")
+        if label is not None:
+            label.set_text("{} %".format(value))
+        self.get_application().set_opacity(value)
+
+    def _on_lock_state_set(self, _switch, state):
+        if self._updating_customize:
+            return False
+        self.set_locked(bool(state))
+        return False
+
+    def _update_drag_buttons(self):
+        locked = bool(self.config.get("locked", False))
+        for key, tip in (("move", "Drag to move"),
+                         ("resize", "Drag to resize")):
+            button = self._customize.get(key)
+            if button is None:
+                continue
+            button.set_sensitive(not locked)
+            button.set_tooltip_text("Unlock to move" if locked else tip)
+
+    def refresh_customize(self):
+        """Push the application state into the popover controls."""
+        self._update_drag_buttons()
+        if not self._customize or self._customize_popover is None:
+            return
+        app = self.get_application()
+        self._updating_customize = True
+        try:
+            palette = app.palettes.get(app.palette_name) or {}
+            suffix = "-dark" if app.effective_variant(palette) == "dark" else ""
+            for key in app.palette_order:
+                swatch = self._customize.get("swatch:" + key)
+                if swatch is None:
+                    continue
+                context = swatch.get_style_context()
+                for ending in ("", "-dark"):
+                    context.remove_class("swatch-" + key + ending)
+                context.add_class("swatch-" + key + suffix)
+                active = key == app.palette_name
+                if active:
+                    context.add_class("swatch-active")
+                else:
+                    context.remove_class("swatch-active")
+                check = self._customize.get("check:" + key)
+                if check is not None:
+                    check.set_visible(active)
+
+            single = not ("light" in palette and "dark" in palette)
+            mode_tips = {"auto": "Follow the GTK theme",
+                         "light": "Always use the light variant",
+                         "dark": "Always use the dark variant"}
+            for key, button in self._customize.get("mode", {}).items():
+                button.set_sensitive(not single)
+                button.set_tooltip_text(
+                    "This palette has only one variant" if single
+                    else mode_tips.get(key, ""))
+                button.set_active(app.mode == key)
+            for key, button in self._customize.get("style", {}).items():
+                button.set_active(app.style == key)
+
+            size = self.get_size()
+            for preset, _name, width, height in SIZE_PRESETS:
+                button = self._customize.get("presets", {}).get(preset)
+                if button is not None:
+                    button.set_active(size == (width, height))
+
+            lock = self._customize.get("lock")
+            if lock is not None:
+                lock.set_active(bool(self.config.get("locked", False)))
+
+            scale = self._customize.get("opacity_scale")
+            if scale is not None:
+                scale.set_value(float(app.opacity))
+                self._customize["opacity_value"].set_text(
+                    "{} %".format(app.opacity))
+        finally:
+            self._updating_customize = False
+
+    # -- style / opacity ---------------------------------------------------
+
+    def apply_style(self):
+        style = getattr(self.get_application(), "style", "solid")
+        context = self.card.get_style_context()
+        context.remove_class("glass")
+        context.remove_class("compact")
+        compact = style == "compact"
+        small = self._small and not compact
+        if style == "glass":
+            context.add_class("glass")
+        if compact:
+            context.add_class("compact")
+        self.content.set_margin_top(16 if compact else 18 if small else 24)
+        self.content.set_margin_bottom(14 if compact else 15 if small else 20)
+        self.content.set_margin_start(16 if compact else 20 if small else 24)
+        self.content.set_margin_end(16 if compact else 20 if small else 24)
+        for gap in self.vspaces:
+            gap.set_size_request(-1, 10 if compact else 14 if small else 18)
+        if self.stats_inner is not None:
+            for side in ("top", "bottom", "start", "end"):
+                getattr(self.stats_inner, "set_margin_" + side)(
+                    12 if compact or small else 16)
+        for row in self.row_boxes:
+            row.set_margin_top(6 if compact else 7 if small else 9)
+            row.set_margin_bottom(6 if compact else 7 if small else 9)
+        if self.spark is not None:
+            self.spark.set_visible(not compact)
+
+    def apply_opacity(self):
+        value = max(60, min(100, int(getattr(self.get_application(),
+                                             "opacity", 100))))
+        self.set_opacity(value / 100.0 if self.composited else 1.0)
+
+    def reset_all(self):
+        self.get_application().reset_look()
+        self.reset_geometry()
+        self.refresh_customize()
+
     # -- placement ---------------------------------------------------------
 
     def save_screenshot(self, path):
@@ -1053,6 +1479,8 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         return False
 
     def reset_geometry(self):
+        self._small = False
+        self.apply_style()
         self.config.drop("x", "y", "width", "height")
         self.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
         GLib.timeout_add(50, self.place)
@@ -1061,6 +1489,7 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         self.config.set(locked=bool(locked))
         self.grip.set_visible(not locked)
         self._set_edge_cursor(None)
+        self.refresh_customize()
 
     # -- move / resize -----------------------------------------------------
 
@@ -1132,6 +1561,11 @@ class PrivacyWindow(Gtk.ApplicationWindow):
     def _on_button_press(self, _widget, event):
         if event.type != Gdk.EventType.BUTTON_PRESS:
             return False
+        # The header button owns its clicks; never start a window drag there.
+        if (self.customize_button is not None
+                and event.window is not None
+                and event.window == self.customize_button.get_window()):
+            return False
         if event.button == 3:
             self._show_menu(event)
             return True
@@ -1165,7 +1599,7 @@ class PrivacyWindow(Gtk.ApplicationWindow):
 
     # -- context menu ------------------------------------------------------
 
-    def _show_menu(self, event):
+    def _build_menu(self):
         app = self.get_application()
         menu = Gtk.Menu()
         menu.get_style_context().add_class("widget-menu")
@@ -1182,6 +1616,18 @@ class PrivacyWindow(Gtk.ApplicationWindow):
             item.connect("toggled", self._on_palette_item, key)
             menu.append(item)
 
+        palette = app.palettes.get(app.palette_name) or {}
+        single = not ("light" in palette and "dark" in palette)
+        menu.append(Gtk.SeparatorMenuItem())
+        self._append_choice_menu(menu, "Mode", MODES, app.mode,
+                                 self._on_mode_item, sensitive=not single)
+        self._append_choice_menu(menu, "Style", STYLES, app.style,
+                                 self._on_style_item)
+        self._append_choice_menu(
+            menu, "Opacity",
+            [(value, "{} %".format(value)) for value in OPACITY_STEPS],
+            app.opacity, self._on_opacity_item, sensitive=self.composited)
+
         menu.append(Gtk.SeparatorMenuItem())
         lock = Gtk.CheckMenuItem(label="Lock position and size")
         lock.set_active(bool(self.config.get("locked", False)))
@@ -1194,15 +1640,46 @@ class PrivacyWindow(Gtk.ApplicationWindow):
         hide = Gtk.MenuItem(label="Hide widget")
         hide.connect("activate", lambda _item: self.hide())
         menu.append(hide)
+        return menu
 
+    def _show_menu(self, event):
+        menu = self._build_menu()
         menu.attach_to_widget(self, None)
         menu.show_all()
         menu.popup_at_pointer(event)
         self._menu = menu  # keep a reference while it is open
 
+    def _append_choice_menu(self, menu, title, options, current, callback,
+                            sensitive=True):
+        item = Gtk.MenuItem(label=title)
+        submenu = Gtk.Menu()
+        submenu.get_style_context().add_class("widget-menu")
+        item.set_submenu(submenu)
+        menu.append(item)
+        group = None
+        for key, label in options:
+            choice = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
+            group = choice
+            choice.set_active(key == current)
+            choice.set_sensitive(sensitive)
+            choice.connect("toggled", callback, key)
+            submenu.append(choice)
+
     def _on_palette_item(self, item, key):
         if item.get_active():
             self.get_application().apply_palette(key, save=True)
+
+    def _on_mode_item(self, item, key):
+        if item.get_active():
+            self.get_application().set_mode(key)
+
+    def _on_style_item(self, item, key):
+        if item.get_active():
+            self.get_application().set_style(key)
+
+    def _on_opacity_item(self, item, key):
+        if item.get_active():
+            self.get_application().set_opacity(int(key))
 
 
 # ---------------------------------------------------------------------------
@@ -1217,10 +1694,15 @@ class PrivacyApp(Gtk.Application):
         self.window = None
         self.backend = None
         self.css_provider = None
+        self.swatch_provider = None
         self.config = Config(config_path())
         self.palettes = {}
         self.palette_order = []
         self.palette_name = None
+        self.default_palette = "blue"
+        self.mode = "auto"
+        self.style = "solid"
+        self.opacity = 100
         self.layout_css = ""
 
     def do_startup(self):
@@ -1251,17 +1733,21 @@ class PrivacyApp(Gtk.Application):
         return [(key, self.palettes[key].get("name", key.title()))
                 for key in self.palette_order]
 
+    def effective_variant(self, palette):
+        """Variant a palette would use right now (mode / theme aware)."""
+        has_light = "light" in palette
+        has_dark = "dark" in palette
+        if has_light and has_dark:
+            return "dark" if is_dark_theme(self.mode) else "light"
+        return "light" if has_light else "dark"
+
     def apply_palette(self, name, save=False):
         if name not in self.palettes:
             return False
         palette = self.palettes[name]
-        # A palette with both variants follows the GTK theme; one with a
-        # single variant always uses it.
-        if "light" in palette and "dark" in palette:
-            variant = "dark" if is_dark_theme() else "light"
-        else:
-            variant = "light" if "light" in palette else "dark"
-        colors = palette[variant]
+        # A palette with both variants follows mode / the GTK theme; one with
+        # a single variant always uses it.
+        colors = palette[self.effective_variant(palette)]
         prefix = "\n".join(
             "@define-color {} {};".format(key, value)
             for key, value in colors.items()
@@ -1279,16 +1765,88 @@ class PrivacyApp(Gtk.Application):
         self.palette_name = name
         if save:
             self.config.set(palette=name)
+        if self.window is not None:
+            self.window.refresh_customize()
         return True
+
+    def _build_swatch_css(self):
+        """Per-palette swatch classes, generated from palette.json.
+
+        widget.css must stay free of literal colours, so the swatch colours
+        are injected here with their own provider.
+        """
+        lines = []
+        for key, palette in self.palettes.items():
+            for suffix, variant in (("", "light"), ("-dark", "dark")):
+                colors = palette.get(variant)
+                if not colors:
+                    colors = palette.get("light") or palette.get("dark")
+                if not colors:
+                    continue
+                lines.append(
+                    ".swatch-{}{} {{ background-color: {};"
+                    " border-color: {}; }}".format(
+                        key, suffix, colors["primary"],
+                        colors["primary_container"]))
+        provider = Gtk.CssProvider()
+        provider.load_from_data("\n".join(lines).encode("utf-8"))
+        screen = Gdk.Screen.get_default()
+        if self.swatch_provider is not None:
+            Gtk.StyleContext.remove_provider_for_screen(
+                screen, self.swatch_provider)
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.swatch_provider = provider
+
+    def set_mode(self, mode):
+        self.mode = normalize_choice(mode, ("auto", "light", "dark"), "auto")
+        self.config.set(mode=self.mode)
+        if self.palette_name:
+            self.apply_palette(self.palette_name)
+        if self.window is not None:
+            self.window.refresh_customize()
+
+    def set_style(self, style):
+        self.style = normalize_choice(style, ("solid", "glass", "compact"),
+                                      "solid")
+        self.config.set(style=self.style)
+        if self.window is not None:
+            self.window.apply_style()
+            self.window.refresh_customize()
+
+    def set_opacity(self, value):
+        self.opacity = clamp_int(value, 100, 60, 100)
+        self.config.set(opacity=self.opacity)
+        if self.window is not None:
+            self.window.apply_opacity()
+            self.window.refresh_customize()
+
+    def reset_look(self):
+        self.config.drop("palette", "mode", "style", "opacity")
+        self.mode = "auto"
+        self.style = "solid"
+        self.opacity = 100
+        self.apply_palette(self.default_palette)
+        if self.window is not None:
+            self.window.apply_style()
+            self.window.apply_opacity()
+            self.window.refresh_customize()
 
     def on_startup(self, _app):
         default = self._load_palettes()
+        self.default_palette = default
         with open(os.path.join(ASSETS, "widget.css"), "r", encoding="utf-8") as fh:
             self.layout_css = fh.read()
+        self.mode = normalize_choice(self.config.get("mode"),
+                                     ("auto", "light", "dark"), "auto")
+        self.style = normalize_choice(self.config.get("style"),
+                                      ("solid", "glass", "compact"), "solid")
+        self.opacity = clamp_int(self.config.get("opacity"), 100, 60, 100)
         wanted = (os.environ.get("GOONR_WIDGET_PALETTE")
                   or self.config.get("palette") or default)
         if not self.apply_palette(wanted):
             self.apply_palette(default)
+        self._build_swatch_css()
 
         try:
             city_data = load_json(CITIES_FILE)
@@ -1312,6 +1870,8 @@ class PrivacyApp(Gtk.Application):
             GLib.timeout_add(300, self._present_window)
         if os.environ.get("GOONR_WIDGET_OPEN_CITY") == "1":
             GLib.timeout_add(700, self._open_city)
+        if os.environ.get("GOONR_WIDGET_OPEN_CUSTOMIZE") == "1":
+            GLib.timeout_add(500, self._open_customize)
         GLib.timeout_add_seconds(2, self._tick)
         self.backend.refresh()
         shot = os.environ.get("GOONR_WIDGET_SCREENSHOT")
@@ -1327,6 +1887,11 @@ class PrivacyApp(Gtk.Application):
         if (self.window is not None
                 and getattr(self.window, "geo_button", None) is not None):
             self.window._open_city_popover(self.window.geo_button)
+        return False
+
+    def _open_customize(self):
+        if self.window is not None:
+            self.window._open_customize_popover()
         return False
 
     def _tick(self):

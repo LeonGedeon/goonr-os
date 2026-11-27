@@ -62,6 +62,34 @@ The two browser launchers also come from the same overlay:
   mode stops i2pd, so the I2P browser refuses to start instead of browsing
   clearnet through the Tor path.
 
+## Privacy widget
+
+`/usr/local/bin/goonr-privacy-widget` is the GTK3 desktop card (autostarted)
+that mirrors the /e/ Advanced Privacy toggles. It is UI only: every toggle is
+confirmed by reading `privacy-mode status` / `get`.
+
+- Config: `${XDG_CONFIG_HOME:-~/.config}/goonr/privacy-widget.json` with
+  `x`, `y`, `width`, `height`, `palette`, `mode` (`auto|light|dark`),
+  `style` (`solid|glass|compact`), `opacity` (60-100) and `locked`.
+- Palettes live in `/usr/share/goonr/widget/palette.json`; order is blue,
+  onion, ember, terminal, frost, rose, white, grey, oled. `white` is
+  light-only, `grey` and `oled` are dark-only, so the mode control is
+  disabled for them. `widget.css` contains layout only; colours are injected
+  as `@define-color` from the palette and the Customize swatch classes are
+  generated in Python from the same file.
+- The header's Customize button and the right-click menu expose the same
+  state: move/resize handles, S (340x420) / M (404x500) / L (480x600)
+  presets, palette, mode, style, opacity, lock, reset and hide. Opacity is
+  applied with `set_opacity()` only when the screen is composited; the slider
+  is hidden otherwise.
+- Development / screenshots (never touches the host config):
+  `GOONR_WIDGET_MOCK=1`, `GOONR_WIDGET_ASSETS=<dir>`,
+  `GOONR_WIDGET_CONFIG=/tmp/...`, `GOONR_WIDGET_PALETTE=<key>`,
+  `GOONR_WIDGET_THEME=light|dark`, `GOONR_WIDGET_FOCUS=1`,
+  `GOONR_WIDGET_SCREENSHOT=/tmp/x.png`, `GOONR_WIDGET_OPEN_CITY=1`,
+  `GOONR_WIDGET_OPEN_CUSTOMIZE=1`. On a Wayland host, add
+  `GDK_BACKEND=x11` if X11 screenshots/popovers are needed.
+
 ## Commands
 
 Build (must run as **root** on an Arch-family host with artools installed):
