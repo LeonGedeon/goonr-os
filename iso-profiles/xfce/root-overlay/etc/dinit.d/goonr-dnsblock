@@ -6,3 +6,8 @@ type            = process
 command         = /usr/local/bin/goonr-dnsblock
 smooth-recovery = true
 logfile         = /var/log/dinit/goonr-dnsblock.log
+# privacy-net starts this before network.target. Without this line it can come
+# up before net-lo has run "ip link set up dev lo": [::1]:5300 cannot bind and
+# replies to redirected queries are not reverse-NATed, so every glibc lookup
+# (connected UDP socket) times out until the service is restarted.
+waits-for       = net-lo
