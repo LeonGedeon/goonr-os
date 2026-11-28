@@ -6,6 +6,6 @@ Comment=LibreWolf restricted to the I2P network, searching with I2P Search
 Exec=/usr/local/bin/librewolf-i2p %u
 Icon=librewolf
 Terminal=false
-Categories=Network;WebBrowser;
+Categories=Network;WebBrowser;X-GoonR;
 StartupNotify=true
 StartupWMClass=LibreWolf

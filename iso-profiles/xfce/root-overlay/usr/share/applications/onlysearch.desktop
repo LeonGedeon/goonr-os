@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OnlySearch
+GenericName=Creator catalogue search
+Comment=Search OnlyHaven and Pawchive creator catalogues
+Exec=/usr/local/bin/onlysearch
+Icon=onlysearch
+Terminal=false
+Categories=Network;FileTransfer;GTK;X-GoonR;
+Keywords=search;creator;onlyhaven;pawchive;
+StartupNotify=true
+StartupWMClass=io.github.onlysearch.OnlySearch

@@ -1,0 +1,12 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+ "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<Menu>
+  <Name>Xfce</Name>
+  <Menu>
+    <Name>GoonR OS</Name>
+    <Directory>goonr.directory</Directory>
+    <Include>
+      <Category>X-GoonR</Category>
+    </Include>
+  </Menu>
+</Menu>

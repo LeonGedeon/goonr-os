@@ -33,8 +33,14 @@ rootfs:
     # geolocation for Epiphany & co: only the static source privacy-mode
     # feeds (/etc/geoclue/conf.d/90-goonr.conf disables the real ones)
     - geoclue
+    # OnlySearch (GTK4/libadwaita) and the GStreamer plugins its media
+    # viewer needs for mp4/h264 and webm/vp9 playback
+    - gst-libav
+    - gst-plugins-good
+    - gtk4
     - i2pd
     - leafpad
+    - libadwaita
     - librewolf
     - nftables
     # sntp for /usr/local/bin/clock-sync; a wrong clock breaks i2pd reseed

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- GoonR OS droplet: solid white teardrop with the two-ring grey glow from
+       the console banner (/etc/issue, tools/make-logo.py).  The dark outer
+       ring keeps it visible on light menus. -->
+  <g transform="translate(0 8)">
+    <path d="M256 56 C300 140 400 230 400 320 A144 144 0 0 1 112 320 C112 230 212 140 256 56 Z"
+          fill="none" stroke="#303845" stroke-width="52" stroke-linejoin="round"/>
+    <path d="M256 56 C300 140 400 230 400 320 A144 144 0 0 1 112 320 C112 230 212 140 256 56 Z"
+          fill="none" stroke="#9aa6b8" stroke-width="26" stroke-linejoin="round"/>
+    <path d="M256 56 C300 140 400 230 400 320 A144 144 0 0 1 112 320 C112 230 212 140 256 56 Z"
+          fill="#ffffff"/>
+  </g>
+</svg>

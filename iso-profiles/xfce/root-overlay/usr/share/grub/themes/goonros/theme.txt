@@ -27,10 +27,13 @@ title-text: ""
     menu_pixmap_style = "menu_*.png"
 }
 
-# + image {
-#     left = 1%
-#     top = 1%
-#     width = 20%
-#     height = 20%
-#     file = "logo.png"
-# }
+# GoonR OS droplet (white teardrop + grey glow, like the console banner).
+# GRUB draws image components at the PNG's natural size and ignores
+# width/height, so logo.png itself is 140x140 (see tools/ or the git
+# history); keep it below the boot menu (top = 30%) so the menu's
+# translucent highlight never covers it.
++ image {
+    left = 44%
+    top = 4%
+    file = "logo.png"
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Launch the OnlySearch GTK4 client installed under /usr/share/onlysearch.
+PYTHONPATH=/usr/share/onlysearch${PYTHONPATH:+:$PYTHONPATH}
+export PYTHONPATH
+exec python3 -m onlysearch "$@"
