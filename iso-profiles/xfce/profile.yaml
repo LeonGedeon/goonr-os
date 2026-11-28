@@ -21,6 +21,9 @@ live-session:
 rootfs:
   packages:
     - atril
+    # nslookup/dig/host for DNS leak checks (qemu-privacy-test.py T5); the
+    # named server it also ships is not enabled (not in services above).
+    - bind
     - connman
     - connman-gtk
     - epiphany
