@@ -1,0 +1,13 @@
+# Applies the live user name/password chosen in the GoonR OS installer (raw
+# config partition on the stick) and flags a blank persistence partition for
+# first-boot setup.  Runs before artix-live so that artix-live configures
+# LightDM autologin for the new name.  Ordering only: when this service fails
+# the stock live user simply stays, it never blocks the boot.
+type       = scripted
+command    = /usr/local/bin/goonr-liveuser
+restart    = false
+depends-on = local.target
+before     = artix-live
+before     = login.target
+before     = lightdm
+logfile    = /var/log/dinit/goonr-liveuser.log

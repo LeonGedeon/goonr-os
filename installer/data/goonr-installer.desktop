@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GoonR OS Installer
+Comment=Write GoonR OS to a USB stick
+Exec=goonr-installer
+Icon=goonr-installer
+Terminal=false
+Categories=System;Utility;

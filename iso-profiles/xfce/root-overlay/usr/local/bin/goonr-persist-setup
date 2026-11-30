@@ -1,0 +1,97 @@
+#!/bin/bash
+# First-boot dialog: offer to encrypt the blank persistence partition left by
+# the GoonR OS installer (the installer cannot create LUKS from Windows, so it
+# leaves the partition empty and the live system finishes the job).
+#
+# Autostarted in the XFCE session; does nothing unless goonr-liveuser flagged
+# a blank partition in /run/goonr/persist-setup.  The formatting itself runs
+# through the root helper goonr-persist-format (sudoers.d/21-goonr-persist).
+set -u
+
+MARKER=/run/goonr/persist-setup
+HELPER=/usr/local/bin/goonr-persist-format
+TITLE="GoonR OS – encrypted persistence"
+
+[ -r "$MARKER" ] || exit 0
+command -v zenity >/dev/null || exit 0
+DEV=$(head -n1 "$MARKER")
+
+# Only one dialog per session.
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/goonr-persist-setup.lock"
+exec 9>"$LOCK"
+flock -n 9 || exit 0
+
+SIZE=$(lsblk -dno SIZE "$DEV" 2>/dev/null | tr -d ' ')
+
+zenity --question --title="$TITLE" --width=460 \
+    --ok-label="Set up now" --cancel-label="Later" \
+    --text="Your USB stick has an empty ${SIZE:+$SIZE }partition for <b>encrypted persistence</b>.\n\nSet it up now to keep your files, settings and installed programs across reboots. You choose a passphrase; at every boot you type it to unlock your data (or just press Enter for a fresh, forgetful session).\n\nIf you choose <i>Later</i>, this question comes back on the next boot." \
+    || exit 0
+
+# The boot prompt uses the Slovak QWERTZ console keymap (privacy/vconsole.conf).
+# Type the passphrase with the same layout so the same keys unlock it later.
+OLD_LAYOUT=$(setxkbmap -query 2>/dev/null | sed -n 's/^layout: *//p')
+OLD_VARIANT=$(setxkbmap -query 2>/dev/null | sed -n 's/^variant: *//p')
+restore_layout() {
+    if [ -n "$OLD_LAYOUT" ]; then
+        setxkbmap -layout "$OLD_LAYOUT" ${OLD_VARIANT:+-variant "$OLD_VARIANT"} 2>/dev/null || true
+    fi
+}
+trap restore_layout EXIT
+setxkbmap -layout sk 2>/dev/null || true
+
+PASS=''
+while :; do
+    out=$(zenity --forms --title="$TITLE" --width=460 \
+        --text="Choose the persistence passphrase.\n\n• At least 8 characters: letters (no accents), digits and spaces.\n• The keyboard is switched to <b>Slovak QWERTZ</b> now, the same layout the boot prompt uses (y and z are swapped compared with US).\n• There is no recovery: if you forget it, the saved data is lost." \
+        --separator=$'\n' \
+        --add-password="Passphrase" \
+        --add-password="Repeat passphrase") || exit 0
+    p1=${out%%$'\n'*}
+    p2=${out#*$'\n'}
+    if [ "$p1" != "$p2" ]; then
+        zenity --error --title="$TITLE" --width=360 --text="The passphrases do not match."
+        continue
+    fi
+    if [ "${#p1}" -lt 8 ]; then
+        zenity --error --title="$TITLE" --width=360 --text="Use at least 8 characters."
+        continue
+    fi
+    # Symbols sit on AltGr/dead keys that differ between the X and console
+    # Slovak maps; letters, digits and spaces are typed identically in both.
+    if printf '%s' "$p1" | LC_ALL=C grep -q '[^A-Za-z0-9 ]'; then
+        zenity --error --title="$TITLE" --width=360 --text="Use letters without accents, digits and spaces only."
+        continue
+    fi
+    PASS=$p1
+    break
+done
+unset p1 p2 out
+
+LOG=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/goonr-persist.XXXXXX")
+# Pulsating progress while the helper formats; the helper's exit status is
+# kept in a file because zenity sits at the end of the pipeline.
+STATUS="$LOG.status"
+(
+    if printf '%s' "$PASS" | sudo -n "$HELPER" >"$LOG" 2>&1; then
+        echo 0 > "$STATUS"
+    else
+        echo 1 > "$STATUS"
+    fi
+) | zenity --progress --pulsate --auto-close --no-cancel --title="$TITLE" --width=420 \
+        --text="Encrypting and formatting $DEV…\nThis can take a few minutes on a slow stick."
+unset PASS
+
+if [ "$(cat "$STATUS" 2>/dev/null)" = 0 ]; then
+    rm -f "$LOG" "$STATUS"
+    if zenity --question --title="$TITLE" --width=420 \
+        --ok-label="Reboot now" --cancel-label="Later" \
+        --text="Encrypted persistence is ready.\n\nIt is used from the next boot on: when asked for the passphrase at startup, type it to unlock your data. Nothing from this session is kept."; then
+        xfce4-session-logout --reboot --fast 2>/dev/null || sudo -n reboot
+    fi
+else
+    zenity --error --title="$TITLE" --width=460 \
+        --text="Setting up persistence failed:\n\n$(tail -n 5 "$LOG" | sed 's/[<>&]/ /g')"
+    rm -f "$LOG" "$STATUS"
+    exit 1
+fi

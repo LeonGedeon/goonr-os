@@ -11,3 +11,7 @@
 __pycache__/
 *.pyc
 .claude/settings.local.json
+
+# GoonR OS installer build output
+installer/build/
+installer/dist/

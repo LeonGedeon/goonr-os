@@ -1,0 +1,223 @@
+#!/bin/bash
+# Apply the live user chosen in the GoonR OS installer.
+#
+# The installer (installer/ in the GoonR OS repo) cannot change the ISO: it is
+# written verbatim and checked byte for byte.  It stores its choices in a tiny
+# raw "config" partition (MBR type 0xda) on the same stick instead:
+#
+#   GOONR-LIVECFG 1
+#   id=<32 hex>          random per flash; applied once per id
+#   user=<name>          new live user name
+#   hash=$6$...          SHA-512 crypt hash of the password (never plaintext)
+#   autologin=1|0
+#   persist=setup|none   setup: p<persist_part> is blank, waiting for LUKS
+#   persist_part=<n>
+#   end
+#
+# This runs as a dinit boot service *before* artix-live, so artix-live then
+# configures LightDM autologin and the autologin group for the new name from
+# /etc/artools/live.conf exactly as it does for the stock user.
+#
+# The config block is untrusted input: it is parsed line by line and every
+# value is validated; it is never sourced.  Any failure leaves the stock
+# live user untouched and the boot continues.
+set -u
+export LC_ALL=C
+
+STATE_DIR=/var/lib/goonr
+APPLIED=${STATE_DIR}/liveuser.applied
+RUN_DIR=/run/goonr
+LIVE_CONF=/etc/artools/live.conf
+LIGHTDM_CONF=/etc/lightdm/lightdm.conf
+MAGIC='GOONR-LIVECFG 1'
+
+log() { printf 'goonr-liveuser: %s\n' "$*"; }
+
+# Parent disk name of a block device: sdb1 -> sdb, nvme0n1p1 -> nvme0n1.
+parent_disk() {
+    local name
+    name=$(basename "$(readlink -f "$1" 2>/dev/null)") || return 1
+    [ -n "$name" ] || return 1
+    if [ -e "/sys/class/block/${name}/partition" ]; then
+        name=$(basename "$(dirname "$(readlink -f "/sys/class/block/${name}")")")
+    fi
+    [ -e "/sys/block/${name}" ] || return 1
+    printf '%s\n' "$name"
+}
+
+# The disk the live medium was booted from.
+boot_disk() {
+    local src=''
+    src=$(findmnt -n -o SOURCE /run/artix/bootmnt 2>/dev/null) || src=''
+    if [ -z "$src" ] && [ -r /run/artix/used_block_devices ]; then
+        # copytoram unmounts bootmnt; the hook recorded the device here first.
+        src=$(head -n1 /run/artix/used_block_devices)
+    fi
+    [ -n "$src" ] || return 1
+    parent_disk "$src"
+}
+
+# Path of partition number $2 on disk $1 (sdb 3 -> /dev/sdb3, nvme0n1 3 -> /dev/nvme0n1p3).
+part_path() {
+    case "$1" in
+        *[0-9]) printf '/dev/%sp%s\n' "$1" "$2" ;;
+        *)      printf '/dev/%s%s\n' "$1" "$2" ;;
+    esac
+}
+
+# Print the device of the config partition on disk $1.
+find_cfg_part() {
+    local disk=$1 sys part size
+    for sys in /sys/block/"$disk"/"$disk"*; do
+        [ -e "$sys/partition" ] || continue
+        part=$(basename "$sys")
+        size=$(cat "$sys/size" 2>/dev/null) || continue
+        # The installer creates exactly 1 MiB; never read big partitions.
+        [ "$size" -ge 8 ] && [ "$size" -le 16384 ] || continue
+        [ -b "/dev/$part" ] || continue
+        if [ "$(head -c ${#MAGIC} "/dev/$part" 2>/dev/null)" = "$MAGIC" ]; then
+            printf '/dev/%s\n' "$part"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# `goonr-liveuser --check FILE` only parses and validates a config block
+# (used by installer/tests); it changes nothing.
+CHECK_ONLY=0
+if [ "${1:-}" = --check ] && [ -n "${2:-}" ]; then
+    CHECK_ONLY=1
+    CFG_DEV=$2
+else
+    DISK=$(boot_disk) || { log "boot disk not found (CD or unusual boot); nothing to do"; exit 0; }
+    CFG_DEV=$(find_cfg_part "$DISK") || { log "no installer config on /dev/$DISK; keeping the stock live user"; exit 0; }
+fi
+log "reading installer config from $CFG_DEV"
+
+C_ID='' C_USER='' C_HASH='' C_AUTOLOGIN='' C_PERSIST='' C_PART='' C_END=0
+first=1
+# The block is NUL padded; tr drops the padding, and only the first 4 KiB is read.
+while IFS= read -r line; do
+    if [ "$first" = 1 ]; then
+        first=0
+        [ "$line" = "$MAGIC" ] || { log "bad magic; ignoring config"; exit "$CHECK_ONLY"; }
+        continue
+    fi
+    case "$line" in
+        id=*)           C_ID=${line#id=} ;;
+        user=*)         C_USER=${line#user=} ;;
+        hash=*)         C_HASH=${line#hash=} ;;
+        autologin=*)    C_AUTOLOGIN=${line#autologin=} ;;
+        persist=*)      C_PERSIST=${line#persist=} ;;
+        persist_part=*) C_PART=${line#persist_part=} ;;
+        end)            C_END=1; break ;;
+        '')             ;;
+        *)              log "ignoring unknown config line" ;;
+    esac
+done < <(head -c 4096 "$CFG_DEV" | tr -d '\000')
+
+valid=1
+[ "$C_END" = 1 ]                                        || { log "config has no end marker (truncated?)"; valid=0; }
+[[ $C_ID =~ ^[0-9a-f]{32}$ ]]                           || { log "invalid id"; valid=0; }
+[[ $C_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]               || { log "invalid user name"; valid=0; }
+[[ $C_HASH =~ ^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$ ]] || { log "invalid password hash"; valid=0; }
+[[ $C_AUTOLOGIN =~ ^[01]$ ]]                            || { log "invalid autologin value"; valid=0; }
+[[ $C_PERSIST =~ ^(setup|none)$ ]]                      || { log "invalid persist value"; valid=0; }
+[[ $C_PART =~ ^[1-4]$ ]]                                || { log "invalid persist_part"; valid=0; }
+[ "$valid" = 1 ] || { log "config rejected; keeping the stock live user"; exit "$CHECK_ONLY"; }
+if [ "$CHECK_ONLY" = 1 ]; then
+    printf 'id=%s\nuser=%s\nhash=%s\nautologin=%s\npersist=%s\npersist_part=%s\n' \
+        "$C_ID" "$C_USER" "$C_HASH" "$C_AUTOLOGIN" "$C_PERSIST" "$C_PART"
+    exit 0
+fi
+
+# --- persistence first-boot setup marker (every boot, cheap) ----------------
+# Only a partition that is still completely blank is offered for formatting;
+# once goonr-persist-format created LUKS on it, blkid sees it and the offer
+# disappears without the config block having to be rewritten.
+mkdir -p "$RUN_DIR"
+rm -f "$RUN_DIR/persist-setup"
+if [ "$C_PERSIST" = setup ]; then
+    PDEV=$(part_path "$DISK" "$C_PART")
+    if [ -b "$PDEV" ] && [ "$PDEV" != "$CFG_DEV" ] && \
+       [ -z "$(blkid -p -o value -s TYPE "$PDEV" 2>/dev/null)" ] && \
+       ! findmnt -rn -S "$PDEV" >/dev/null 2>&1; then
+        printf '%s\n' "$PDEV" > "$RUN_DIR/persist-setup"
+        chmod 0644 "$RUN_DIR/persist-setup"
+        log "blank persistence partition $PDEV waits for setup"
+    fi
+fi
+
+# --- live user (once per installer id) --------------------------------------
+mkdir -p "$STATE_DIR"
+chmod 0755 "$STATE_DIR"
+if [ -f "$APPLIED" ] && [ "$(cat "$APPLIED")" = "$C_ID" ]; then
+    log "config $C_ID already applied (persistent session); leaving the user alone"
+    exit 0
+fi
+
+CUR=$(sed -n 's/^LIVEUSER=\([a-z_][a-z0-9_-]*\)$/\1/p' "$LIVE_CONF" 2>/dev/null | tail -n1)
+[ -n "$CUR" ] || CUR=goonros
+if ! getent passwd "$CUR" >/dev/null; then
+    log "current live user '$CUR' does not exist; giving up"
+    exit 0
+fi
+
+if [ "$C_USER" != "$CUR" ]; then
+    if getent passwd "$C_USER" >/dev/null || getent group "$C_USER" >/dev/null; then
+        log "user or group '$C_USER' already exists; keeping the name '$CUR'"
+        C_USER=$CUR
+    fi
+fi
+
+if [ "$C_USER" != "$CUR" ]; then
+    log "renaming live user '$CUR' -> '$C_USER'"
+    if ! usermod -l "$C_USER" -d "/home/$C_USER" -m "$CUR"; then
+        log "usermod failed; keeping '$CUR'"
+        C_USER=$CUR
+    else
+        if getent group "$CUR" >/dev/null; then
+            groupmod -n "$C_USER" "$CUR" || log "groupmod failed (group stays '$CUR')"
+        fi
+        # Skel files that hardcode the home path (xfce panel launcher dir, ...).
+        if [ -d "/home/$C_USER/.config" ]; then
+            grep -rlIZ --fixed-strings "/home/$CUR/" "/home/$C_USER/.config" 2>/dev/null |
+                xargs -0 -r sed -i "s|/home/$CUR/|/home/$C_USER/|g"
+            grep -rlIZ "/home/$CUR\"" "/home/$C_USER/.config" 2>/dev/null |
+                xargs -0 -r sed -i "s|/home/$CUR\"|/home/$C_USER\"|g"
+        fi
+        if [ -f "/var/lib/AccountsService/users/$CUR" ]; then
+            mv -f "/var/lib/AccountsService/users/$CUR" "/var/lib/AccountsService/users/$C_USER"
+        fi
+    fi
+fi
+
+# live.conf is sourced by artix-live: only write validated values.
+if [ "$C_AUTOLOGIN" = 1 ]; then AUTO=true; else AUTO=false; fi
+mkdir -p "$(dirname "$LIVE_CONF")"
+printf '# live session configuration (GoonR installer %s)\nAUTOLOGIN=%s\nLIVEUSER=%s\n' \
+    "$C_ID" "$AUTO" "$C_USER" > "$LIVE_CONF"
+
+if [ -f "$LIGHTDM_CONF" ]; then
+    if [ "$AUTO" = true ]; then
+        sed -i "s/^#\{0,1\}autologin-user=.*/autologin-user=${C_USER}/" "$LIGHTDM_CONF"
+    else
+        # artix-live leaves the file alone when AUTOLOGIN=false, so the
+        # overlay's autologin-user=goonros has to be disabled here.
+        sed -i 's/^autologin-user=.*/#autologin-user=/' "$LIGHTDM_CONF"
+    fi
+fi
+
+# The hash was validated above; chpasswd -e stores it verbatim.  root gets the
+# same password, matching what artools does for the stock live password.
+if printf '%s:%s\nroot:%s\n' "$C_USER" "$C_HASH" "$C_HASH" | chpasswd -e; then
+    log "password set for '$C_USER' and root"
+else
+    log "chpasswd failed"
+    exit 0
+fi
+
+printf '%s\n' "$C_ID" > "$APPLIED"
+log "done (user '$C_USER', autologin $AUTO)"
+exit 0

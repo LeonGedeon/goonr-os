@@ -90,6 +90,37 @@ confirmed by reading `privacy-mode status` / `get`.
   `GOONR_WIDGET_OPEN_CUSTOMIZE=1`. On a Wayland host, add
   `GDK_BACKEND=x11` if X11 screenshots/popovers are needed.
 
+## Installer (`installer/`)
+
+GTK 3 USB installer in C for Linux (AppImage) and Windows (.exe); see
+`installer/README.md`. It writes the ISO verbatim except MBR slots 3/4 (the
+first 4 MiB go last), plus a blank p3 (type 0x83, persistence) and a 1 MiB
+p4 (type 0xda) with a `GOONR-LIVECFG 1` text block: user, `$6$` password hash,
+autologin, `persist=setup|none` and a random id. It then reads everything
+back and compares it.
+
+- ISO side: `goonr-liveuser` (dinit boot service, `before = artix-live`)
+  renames `goonros`, sets the user + root password via `chpasswd -e`, and
+  rewrites `/etc/artools/live.conf` (artix-live sources it, so only validated
+  values go in) and LightDM autologin. It applies once per id, tracked in
+  `/var/lib/goonr/liveuser.applied`. `goonr-liveuser --check FILE` only
+  validates a block.
+- First boot with `persist=setup`: `/run/goonr/persist-setup` names the blank
+  partition, and the autostarted zenity `goonr-persist-setup` runs
+  `goonr-persist-format` (no args, sudoers `21-goonr-persist`). The passphrase
+  is typed under `setxkbmap sk`, the same layout as the initramfs prompt
+  (sk-qwertz), and limited to letters/digits/spaces. LUKS cannot be created
+  from Windows, which is why this step lives in the ISO.
+- Linux privilege split: the GUI is unprivileged; the static
+  `goonr-flash-helper` runs via pkexec (fallback `sudo -A` with
+  `goonr-installer --askpass`). It is copied out of the AppImage first
+  because root cannot read a FUSE mount.
+- Tests: `cd installer && make test` (image files, no root),
+  `REAL_ISO=... GUI=1 make test`, `python3 tests/qemu-liveuser-test.py`.
+- Windows build: llvm-mingw + MSYS2 UCRT64 GTK, cached in
+  `~/.cache/goonr-installer`. Under Wine, DirectWrite drops glyphs, so the
+  exe forces `PANGOCAIRO_BACKEND=fc` (bundled `etc/fonts`).
+
 ## Commands
 
 Build (must run as **root** on an Arch-family host with artools installed):

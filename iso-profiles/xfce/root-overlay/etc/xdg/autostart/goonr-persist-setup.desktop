@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Persistence setup
+Comment=Encrypt the empty persistence partition left by the GoonR OS installer
+Exec=/usr/local/bin/goonr-persist-setup
+Icon=drive-removable-media
+Terminal=false
+NoDisplay=true
+OnlyShowIn=XFCE;
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=6

@@ -1,0 +1,75 @@
+#!/bin/bash
+# Root helper for goonr-persist-setup: turn the blank persistence partition
+# that the GoonR OS installer left on the stick into the LUKS2 + ext4 volume
+# the initramfs hook unlocks at boot (same parameters as privacy/flash-usb.sh).
+#
+#   printf '%s' "$passphrase" | sudo -n /usr/local/bin/goonr-persist-format
+#
+# It takes no arguments on purpose: the only device it will ever touch is the
+# one goonr-liveuser found at boot (/run/goonr/persist-setup), and only while
+# that partition is still completely blank.  The passphrase is read verbatim
+# from stdin (no trailing newline), exactly as the initramfs passes it to
+# `cryptsetup open --key-file -`.
+set -euo pipefail
+export LC_ALL=C
+
+MARKER=/run/goonr/persist-setup
+PERSIST_LABEL=GOONROS_PERSIST
+PERSIST_FS_LABEL=GOONROS_FS
+MAPPER=goonros_persist_setup
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "must run as root"
+[[ $# -eq 0 ]] || die "takes no arguments"
+[[ -r $MARKER ]] || die "no blank persistence partition is waiting for setup"
+DEV=$(head -n1 "$MARKER")
+[[ $DEV =~ ^/dev/[a-z0-9]+$ ]] || die "bad device in $MARKER"
+[[ -b $DEV ]] || die "$DEV is not a block device"
+[[ $(lsblk -dno TYPE "$DEV") == part ]] || die "$DEV is not a partition"
+[[ -z $(blkid -p -o value -s TYPE "$DEV" 2>/dev/null) ]] || die "$DEV is no longer blank; refusing"
+if findmnt -rn -S "$DEV" >/dev/null 2>&1; then die "$DEV is mounted"; fi
+[[ ! -e /dev/mapper/$MAPPER ]] || die "/dev/mapper/$MAPPER already exists"
+
+# Read the passphrase into a private tmpfs file (key files avoid argv/env).
+KEY_DIR=$(mktemp -d /run/goonr/key.XXXXXX)
+chmod 0700 "$KEY_DIR"
+KEY=$KEY_DIR/key
+cleanup() {
+    cryptsetup close "$MAPPER" >/dev/null 2>&1 || true
+    if [[ -f $KEY ]]; then
+        dd if=/dev/zero of="$KEY" bs=1 count="$(stat -c%s "$KEY")" conv=notrunc status=none 2>/dev/null || true
+    fi
+    rm -rf "$KEY_DIR"
+}
+trap cleanup EXIT
+umask 077
+head -c 512 > "$KEY"
+LEN=$(stat -c%s "$KEY")
+(( LEN >= 8 )) || die "passphrase too short (minimum 8 characters)"
+# Printable ASCII only: the boot prompt has no input method for anything else.
+if LC_ALL=C grep -q '[^ -~]' "$KEY"; then die "passphrase must be printable ASCII"; fi
+
+echo "==> Creating LUKS2 container on $DEV"
+cryptsetup luksFormat --batch-mode \
+    --type luks2 \
+    --label "$PERSIST_LABEL" \
+    --cipher aes-xts-plain64 \
+    --key-size 512 \
+    --hash sha512 \
+    --pbkdf argon2id \
+    --pbkdf-memory 262144 \
+    --iter-time 2000 \
+    --key-file "$KEY" \
+    "$DEV"
+
+echo "==> Formatting the encrypted filesystem"
+cryptsetup open --key-file "$KEY" "$DEV" "$MAPPER"
+mkfs.ext4 -q -L "$PERSIST_FS_LABEL" -m 1 \
+    -E lazy_itable_init=0,lazy_journal_init=0 \
+    "/dev/mapper/$MAPPER"
+sync
+cryptsetup close "$MAPPER"
+
+rm -f "$MARKER"
+echo "==> Done: encrypted persistence is ready on $DEV"

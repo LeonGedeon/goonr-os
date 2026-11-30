@@ -1,0 +1,6 @@
+# First-boot persistence setup (goonr-persist-setup) formats the blank
+# partition the GoonR OS installer left on the stick.  The helper takes no
+# arguments and only touches the partition goonr-liveuser flagged at boot.
+# Kept separate from the live image's blanket wheel rule so it still works
+# after that rule is tightened.
+%wheel ALL=(root) NOPASSWD: /usr/local/bin/goonr-persist-format
