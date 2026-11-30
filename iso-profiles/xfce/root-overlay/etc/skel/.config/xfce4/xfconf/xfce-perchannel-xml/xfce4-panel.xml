@@ -6,11 +6,13 @@
     <value type="int" value="1"/>
     <value type="int" value="2"/>
     <property name="panel-1" type="empty">
+      <!-- Force the panel's dark styling even if the GTK theme is light. -->
+      <property name="dark-mode" type="bool" value="true"/>
       <property name="position" type="string" value="p=6;x=0;y=0"/>
       <property name="length" type="uint" value="100"/>
       <property name="position-locked" type="bool" value="true"/>
-      <property name="icon-size" type="uint" value="16"/>
-      <property name="size" type="uint" value="26"/>
+      <property name="icon-size" type="uint" value="24"/>
+      <property name="size" type="uint" value="36"/>
       <property name="plugin-ids" type="array">
         <value type="int" value="1"/>
         <value type="int" value="2"/>
@@ -28,6 +30,7 @@
       </property>
     </property>
     <property name="panel-2" type="empty">
+      <property name="dark-mode" type="bool" value="true"/>
       <property name="autohide-behavior" type="uint" value="1"/>
       <property name="position" type="string" value="p=10;x=0;y=0"/>
       <property name="position-locked" type="bool" value="true"/>
@@ -38,7 +41,6 @@
         <value type="int" value="17"/>
         <value type="int" value="18"/>
         <value type="int" value="19"/>
-        <value type="int" value="20"/>
         <value type="int" value="23"/>
         <value type="int" value="21"/>
         <value type="int" value="22"/>
@@ -100,11 +102,6 @@
         <value type="string" value="15869715093.desktop"/>
       </property>
     </property>
-    <property name="plugin-20" type="string" value="launcher">
-      <property name="items" type="array">
-        <value type="string" value="15869715094.desktop"/>
-      </property>
-    </property>
     <property name="plugin-21" type="string" value="separator"/>
     <property name="plugin-22" type="string" value="directorymenu">
       <property name="base-directory" type="string" value="/home/goonros"/>
@@ -114,6 +111,10 @@
         <value type="string" value="onlysearch.desktop"/>
       </property>
     </property>
-    <property name="plugin-1" type="string" value="whiskermenu"/>
+    <property name="plugin-1" type="string" value="whiskermenu">
+      <property name="button-icon" type="string" value="goonr-menu"/>
+      <property name="show-button-title" type="bool" value="false"/>
+      <property name="show-button-icon" type="bool" value="true"/>
+    </property>
   </property>
 </channel>
