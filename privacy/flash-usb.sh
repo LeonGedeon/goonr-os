@@ -55,7 +55,7 @@ fi
 ISO_BYTES=$(stat -c%s "$ISO")
 DEV_BYTES=$(blockdev --getsize64 "$DEV")
 (( DEV_BYTES > ISO_BYTES + 512*1024*1024 )) || \
-    die "$DEV is too small for $ISO plus persistence (need >1.8 GiB free after the ISO)"
+    die "$DEV is too small for $ISO plus persistence (need >512 MiB free after the ISO)"
 
 # First partition sector, rounded up to 1 MiB and placed after the ISO image.
 START=$(( (ISO_BYTES + 1048575) / 1048576 * 2048 ))

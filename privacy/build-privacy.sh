@@ -62,10 +62,27 @@ for f in "${WORKSPACE}/iso-profiles/xfce/root-overlay/usr/lib/os-release" \
     [[ -f $f ]] || { echo "ERROR: missing $f" >&2; exit 1; }
 done
 
+# GRUB's JPEG reader only handles baseline (SOF0).  A progressive background
+# makes gfxmenu fail and fall back to the plain text menu (2026-11-14, and the
+# file was re-saved as progressive again on 2026-11-28).
+GRUB_BG="${WORKSPACE}/iso-profiles/xfce/root-overlay/usr/share/grub/themes/goonros/background.jpg"
+if file -b "${GRUB_BG}" | grep -q progressive; then
+    echo "ERROR: ${GRUB_BG} is a progressive JPEG; GRUB cannot load it." >&2
+    echo "       fix: magick in.jpg -interlace none -type TrueColor ${GRUB_BG}" >&2
+    exit 1
+fi
+
 # The two fastfetch configs must stay byte-identical (system default and skel).
 cmp -s "${WORKSPACE}/iso-profiles/xfce/root-overlay/etc/xdg/fastfetch/config.jsonc" \
        "${WORKSPACE}/iso-profiles/xfce/root-overlay/etc/skel/.config/fastfetch/config.jsonc" \
     || { echo "ERROR: the system and skel fastfetch configs differ" >&2; exit 1; }
+
+# Importing the extension-less Python tools (goonr-privacy-widget,
+# goonr-dnsblock) with SourceFileLoader on the host writes a __pycache__ next to
+# them.  Those .pyc files would ship in the ISO and change the profile checksum,
+# so drop them before anything reads the overlay.
+find "${WORKSPACE}/iso-profiles" -type d -name __pycache__ -prune \
+     -exec rm -rf {} + 2>/dev/null || true
 
 # Package/profile changes only take effect when rootfs/livefs are rebuilt.
 # Keep a checksum of the profile inputs and force a full chroot rebuild when
