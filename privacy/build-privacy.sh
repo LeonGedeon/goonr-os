@@ -26,9 +26,12 @@ PATCHED_BUILDISO=${PATCHED_BUILDISO_DIR}/buildiso
 
 # Never delete a build tree that still has overlayfs/tmpfs mounts underneath it:
 # `rm -rf` would then delete the mounted data.  (Seen after an interrupted build.)
-if findmnt -rno TARGET | grep -q "^${BUILD_ROOT}"; then
+# Capture the list first: `findmnt | grep -q` under `set -o pipefail` can make
+# findmnt die of SIGPIPE and the check would silently pass.
+LEFTOVER_MOUNTS=$(findmnt -rno TARGET,SOURCE | grep -E "^${BUILD_ROOT}(/| )" || true)
+if [[ -n ${LEFTOVER_MOUNTS} ]]; then
     echo "ERROR: leftover artools mounts under ${BUILD_ROOT}:" >&2
-    findmnt -rno TARGET,SOURCE | grep "^${BUILD_ROOT}" >&2
+    echo "${LEFTOVER_MOUNTS}" >&2
     echo "       unmount them before rebuilding." >&2
     exit 1
 fi
@@ -92,6 +95,10 @@ profile_checksum() {
         find -L "${WORKSPACE}/iso-profiles/xfce" \
                 "${WORKSPACE}/iso-profiles/common" \
                 -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum
+        # The patches change rootfs/livefs/GRUB generation too (services.sh
+        # userspawn fix, grub.sh theme/EFI label, buildiso ISO label).
+        sha256sum "${PRIVACY_DIR}/artools-lib.patch" \
+                  "${PRIVACY_DIR}/buildiso.patch"
     } | sha256sum | awk '{print $1}'
 }
 
