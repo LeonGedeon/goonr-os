@@ -75,7 +75,9 @@ find_cfg_part() {
         # The installer creates exactly 1 MiB; never read big partitions.
         [ "$size" -ge 8 ] && [ "$size" -le 16384 ] || continue
         [ -b "/dev/$part" ] || continue
-        if [ "$(head -c ${#MAGIC} "/dev/$part" 2>/dev/null)" = "$MAGIC" ]; then
+        # Small partitions (e.g. a blank EFI/config slot) start with NULs;
+        # strip them so bash doesn't warn about null bytes in the substitution.
+        if [ "$(head -c ${#MAGIC} "/dev/$part" 2>/dev/null | tr -d '\0')" = "$MAGIC" ]; then
             printf '/dev/%s\n' "$part"
             return 0
         fi
