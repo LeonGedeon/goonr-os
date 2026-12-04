@@ -117,20 +117,22 @@ Deliberately **not** renamed (functional): `artix-*` package names, the
 
 ```bash
 SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A \
-  /home/leongedeon/artools-workspace/privacy/build-privacy.sh
+  privacy/build-privacy.sh
 ```
 
 `bootfs` (initramfs) is always rebuilt. `rootfs` and `livefs` are reused only
 when the profile inputs are unchanged: the script hashes `iso-profiles/xfce`
-and `iso-profiles/common` into
+and `iso-profiles/common`, plus `privacy/artools-lib.patch` and
+`privacy/buildiso.patch`, into
 `/var/lib/artools/buildiso/xfce/artix/privacy-profile.sha256` and removes
 `rootfs`/`livefs` when the hash differs (or when no state file exists). This
-makes package/profile edits take effect without a manual clean. Set
-`FORCE_FULL=1` to force a full rebuild explicitly:
+makes package/profile edits take effect without a manual clean. Pass
+`--full` to force a full rebuild explicitly (a `FORCE_FULL=1` set before
+`sudo` is dropped by sudo's environment reset, so use the option):
 
 ```bash
-FORCE_FULL=1 SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A \
-  /home/leongedeon/artools-workspace/privacy/build-privacy.sh
+SUDO_ASKPASS=/tmp/opencode/askpass.sh sudo -A \
+  privacy/build-privacy.sh --full
 ```
 
 Output: `iso/xfce/goonros-xfce-dinit-<YYYYMMDD>-x86_64.iso`, volume label
@@ -141,14 +143,14 @@ inside the ISO, `hooks/artix` in the initramfs must be byte-identical to
 
 ## Version control
 
-`/home/leongedeon/artools-workspace` is a git repository. Tracked:
+The repository root is a git repository. Tracked:
 `privacy/`, `iso-profiles/`, `installer/`, `tools/`. Ignored: `iso/`,
 `installer/build/`, `installer/dist/`, `__pycache__/`.
 
 ## Flash a USB stick
 
 ```bash
-sudo /home/leongedeon/artools-workspace/privacy/flash-usb.sh /dev/sdX
+sudo privacy/flash-usb.sh /dev/sdX
 ```
 
 The script:

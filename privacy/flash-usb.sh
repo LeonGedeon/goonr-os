@@ -9,7 +9,9 @@
 # device path after showing lsblk (not just "ERASE").
 set -euo pipefail
 
-WORKSPACE=/home/leongedeon/artools-workspace
+# The checkout root is the parent of this script's directory, wherever the
+# repository was cloned.
+WORKSPACE=$(realpath "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/..")
 ISO_DIR=${WORKSPACE}/iso/xfce
 PERSIST_LABEL=${PERSIST_LABEL:-GOONROS_PERSIST}
 # ext4 labels are limited to 16 bytes, so the filesystem label is fixed

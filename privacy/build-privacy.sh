@@ -10,7 +10,22 @@
 # inputs changed.
 set -euo pipefail
 
-WORKSPACE=/home/leongedeon/artools-workspace
+# The checkout root is the parent of this script's directory, wherever the
+# repository was cloned.  buildiso reads the profile from
+# ${WORKSPACE_DIR}/iso-profiles and writes to ${ISO_POOL}; both default to
+# ~/artools-workspace, so point them at this checkout.
+WORKSPACE=$(realpath "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/..")
+export WORKSPACE_DIR=${WORKSPACE}
+export ISO_POOL=${WORKSPACE}/iso
+
+# --full forces a rootfs/livefs rebuild.  FORCE_FULL=1 still works when it
+# reaches the script, but sudo's env_reset usually drops it.
+for arg in "$@"; do
+    case $arg in
+        --full) FORCE_FULL=1 ;;
+        *) echo "usage: $0 [--full]" >&2; exit 2 ;;
+    esac
+done
 PROFILE=xfce
 INITSYS=dinit
 # artools hardcodes the per-profile work directory name; buildiso.patch only

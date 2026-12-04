@@ -42,9 +42,10 @@ encrypted persistence.
 | `installer/` | The GTK USB installer for Linux and Windows ([details](installer/README.md)) |
 
 Building the ISO needs an Artix/Arch host with `artools` and root:
-`sudo privacy/build-privacy.sh`. The scripts currently assume the checkout
-lives at `/home/leongedeon/artools-workspace` (`WORKSPACE=` at the top of
-`privacy/build-privacy.sh` and `privacy/flash-usb.sh`).
+`sudo privacy/build-privacy.sh`. The scripts work from any clone location:
+they take the checkout root from their own path and pass it to `buildiso` as
+`WORKSPACE_DIR`, so the profile is read from `iso-profiles/` and the ISO is
+written to `iso/` inside the clone.
 
 ## Notes
 
