@@ -52,9 +52,8 @@ These are deliberate changes made before writing the image to a physical stick:
 - **Shutdown teardown:** dinit's `/usr/lib/dinit/shutdown-hook` handles
   overlay unmount and LUKS mapper close on normal poweroff (it runs
   `umount -r -a`, `mount -n -o remount,ro /`, `sync`, `cryptsetup remaining
-  stop`). `privacy/artix_shutdown` is **not installed in the initramfs**:
-  the initramfs ends with `exec ... switch_root /sysroot "$init"` and never
-  reaches its `/shutdown` script on a normal boot. The QEMU desktop poweroff
+  stop`). The initramfs ends with `exec ... switch_root /sysroot "$init"`
+  and has no shutdown script of its own. The QEMU desktop poweroff
   left p3 dirty. **Unresolved (likely cause, not yet confirmed):** `umount -r
   -a` cannot unmount the ext4 under
   `/run/artix/cowspace` while the root overlay uses it as upperdir, so it is
@@ -80,7 +79,6 @@ These are deliberate changes made before writing the image to a physical stick:
 |---|---|
 | `initcpio/artix` | Patched live-root initramfs hook (unlock + safe overlay persistence) |
 | `initcpio/install-artix` | Patched mkinitcpio install hook (cryptsetup, dm-crypt, crypto modules) |
-| `artix_shutdown` | Reference shutdown implementation (no longer installed in initramfs; dinit's shutdown-hook handles teardown) |
 | `vconsole.conf` | Initramfs/runtime keymap (`sk-qwertz`) |
 | `artools-lib.patch` | artools library changes (hook install, userspawn, goonros GRUB theme + EFI label); applied to a temporary copy at build time |
 | `buildiso.patch` | ISO name (`goonros-*`) and volume label (`GOONROS_YYYYMM`); applied to a temporary copy of `/usr/bin/buildiso` |
@@ -144,9 +142,8 @@ inside the ISO, `hooks/artix` in the initramfs must be byte-identical to
 ## Version control
 
 `/home/leongedeon/artools-workspace` is a git repository. Tracked:
-`privacy/`, `iso-profiles/`, `rebuild-xfce-no-calamares.sh`. Ignored: `iso/`,
-`iso-profiles.git/` (upstream reference clone), `iso-profiles.bak/`,
-`__pycache__/`.
+`privacy/`, `iso-profiles/`, `installer/`, `tools/`. Ignored: `iso/`,
+`installer/build/`, `installer/dist/`, `__pycache__/`.
 
 ## Flash a USB stick
 

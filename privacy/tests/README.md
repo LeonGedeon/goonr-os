@@ -186,9 +186,8 @@ normal shutdown path. On the real stick:
 
 Status (2026-11-07 QEMU desktop poweroff): the hook engaged and the marker
 survived, but ext4 on p3 still showed `needs_recovery` and `orphan_present`
-afterwards (journal replay needed on the next mount). `privacy/artix_shutdown`
-is not installed in the initramfs (see `../README.md`), so dinit's
-`/usr/lib/dinit/shutdown-hook` is the only teardown path. After the shutdown,
+afterwards (journal replay needed on the next mount). dinit's
+`/usr/lib/dinit/shutdown-hook` is the only teardown path (see `../README.md`). After the shutdown,
 run `dumpe2fs -h` on the unlocked p3, then mount it rw once, unmount it and
 run `e2fsck -fn`; it must come back clean. If a real shutdown leaves the
 mapper busy or the marker missing, capture the console log.

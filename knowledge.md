@@ -22,9 +22,8 @@ Upstream repository: `/home/leongedeon/artools-workspace` (this repo).
 | `privacy/flash-usb.sh` | Writes ISO to USB, appends p3, LUKS2 + ext4 |
 | `privacy/tests/` | Flash and QEMU harness (see `privacy/tests/README.md`) |
 | `iso-profiles/xfce/` | Live profile: `profile.yaml` (packages, dinit services) + `root-overlay/` (the actual privacy config/scripts) and `live-overlay/` |
-| `iso-profiles/common/`, `base/` | Shared artools profiles |
+| `iso-profiles/common/` | Shared artools config (`common.yaml`, overlays xfce links into) |
 | `iso/xfce/*.iso` | Build output, gitignored |
-| `rebuild-xfce-no-calamares.sh` | Thin root-checked wrapper around `privacy/build-privacy.sh` |
 
 Key runtime files installed from `iso-profiles/xfce/root-overlay/`:
 `/usr/local/bin/privacy-mode` (apply/set/get/status/flush),
@@ -219,8 +218,7 @@ the tests are Python/bash harnesses driven by QEMU.
 - **Shutdown is not a clean unmount.** After a normal desktop poweroff, p3
   ext4 shows `needs_recovery`/`orphan_present`; the boot-time mount replays the
   journal and `e2fsck -fn` is clean afterwards. Never mount p3 with `noload`.
-  `/usr/lib/dinit/shutdown-hook` is the only teardown path; `privacy/artix_shutdown`
-  is not installed in the initramfs and does not run.
+  `/usr/lib/dinit/shutdown-hook` is the only teardown path.
 - Scripts hardcode `WORKSPACE=/home/leongedeon/artools-workspace`. Moving the
   checkout requires editing `build-privacy.sh` and `flash-usb.sh`.
 - `/tmp/opencode` is a tmpfs scratch dir (patched artools lib, extracted
@@ -252,7 +250,9 @@ the tests are Python/bash harnesses driven by QEMU.
   `sh` (it runs early and in minimal environments).
 - Comments in the scripts explain *why* a workaround exists (keymap, dnat,
   zeroing, no `launch_interactive_shell`); preserve them.
-- Git tracks `privacy/`, `iso-profiles/`, `rebuild-xfce-no-calamares.sh`.
-  `iso/`, `iso-profiles.git/`, `iso-profiles.bak/`, `__pycache__/` are ignored.
+- Git tracks `privacy/`, `iso-profiles/`, `installer/`, `tools/`.
+  `iso/`, `installer/build/`, `installer/dist/`, `__pycache__/` are ignored.
+- Only the `xfce` profile (plus `common/`) is kept; the stock Artix desktop
+  profiles, `base`, Calamares/sddm/syslog-ng configs were removed.
 - `privacy/README.md` is the long-form design/verification log (with ISO
   hashes); update it when behaviour or verification results change.
