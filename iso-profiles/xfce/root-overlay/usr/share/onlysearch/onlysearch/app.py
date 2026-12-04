@@ -818,7 +818,7 @@ class MainWindow(Adw.ApplicationWindow):
         for kind, title, icon, placeholder in (
             ("creators", "Creators", "system-users-symbolic", "Search creators…"),
             ("posts", "Posts", "text-x-generic-symbolic", "Search posts…"),
-            ("tags", "Tags", "tag-symbolic", "Search tags…"),
+            ("tags", "Tags", "onlysearch-tag-symbolic", "Search tags…"),
         ):
             page = ResultPage(self, kind, placeholder)
             view_page = self.view_stack.add_titled(page, kind, title)
@@ -863,6 +863,10 @@ class OnlySearchApp(Adw.Application):
 
     def do_startup(self):
         Adw.Application.do_startup(self)
+        # libadwaita ignores gtk-application-prefer-dark-theme, and XFCE sets
+        # no portal color-scheme, so ask for dark explicitly (an explicit
+        # "prefer light" from the system still wins).
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
         provider = Gtk.CssProvider()
         provider.load_from_string(CSS)
         display = Gdk.Display.get_default()
