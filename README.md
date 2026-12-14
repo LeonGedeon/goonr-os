@@ -19,7 +19,10 @@ A privacy-focused live USB system based on [Artix Linux](https://artixlinux.org)
 
 1. Download the ISO and the installer for your system from
    [Releases](../../releases):
-   - Linux: `GoonR-OS-Installer-x86_64.AppImage` (`chmod +x` it, then run it)
+   - Linux: `GoonR-OS-Installer-x86_64.AppImage` (`chmod +x` it, then run it),
+     on glibc and musl distros alike. On an ARM computer use
+     `GoonR-OS-Installer-aarch64.AppImage`; the stick it writes still boots
+     x86_64 PCs only.
    - Windows: `GoonR-OS-Installer.exe` (SmartScreen warns because it is not
      signed: *More info → Run anyway*)
 2. Pick the ISO, the USB stick (8 GB or more), and a user name and password,

@@ -34,6 +34,10 @@ because picking between libc builds is inconvenient. Also run on aarch64.
   linuxdeploy leaves to the host (X11, xcb, fontconfig, freetype, harfbuzz,
   fribidi, wayland-client, libstdc++, libgcc_s, zlib, gpg-error) plus their
   dependencies, and the `C.utf8` locale.
+- The bundled glibc comes from Ubuntu 24.04, newer than the 22.04 build base:
+  before 2.36, `ld.so program` breaks `getauxval()` on aarch64 (bug 23293).
+- The MIME cache is bundled too; OpenGL and host GTK/GIO plugins are off in
+  fallback mode, because they load host libraries that do not fit.
 - AppRun runs `goonr-installer --probe` with the host's glibc. If that fails, it
   starts the program through the bundled loader. `GOONR_INSTALLER_COMPAT=1`
   forces the fallback for testing and bug reports.

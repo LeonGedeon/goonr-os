@@ -26,6 +26,7 @@
 #ifdef G_OS_WIN32
 #include <windows.h>
 #else
+#include <sys/auxv.h>
 #include <unistd.h>
 #endif
 
@@ -1177,7 +1178,12 @@ int main(int argc, char **argv)
 #else
     if (argc >= 2 && !strcmp(argv[1], "--askpass")) return run_askpass(argc, argv);
     /* AppRun asks whether the program loads with this host's libraries. */
-    if (argc >= 2 && !strcmp(argv[1], "--probe")) { puts("GOONR-PROBE OK"); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "--probe")) {
+        /* Broken by ld.so in glibc < 2.36 on aarch64; GLib would abort. */
+        if (getauxval(AT_PAGESZ) == 0) { puts("GOONR-PROBE FAILED: getauxval"); return 1; }
+        puts("GOONR-PROBE OK");
+        return 0;
+    }
 #endif
     App *a = g_new0(App, 1);
     a->pre_ready = g_string_new(NULL);

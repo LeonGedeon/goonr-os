@@ -1,7 +1,7 @@
 # GoonR OS Installer
 
 A small GTK 3 program that puts GoonR OS on a USB stick, for Linux
-(`GoonR-OS-Installer-x86_64.AppImage`) and Windows (`GoonR-OS-Installer.exe`).
+(`GoonR-OS-Installer-x86_64.AppImage`, or `-aarch64` on ARM computers) and Windows (`GoonR-OS-Installer.exe`).
 You choose the ISO, the stick, the live user's **name and password**, whether
 to log in automatically, and whether to add **encrypted persistence**.
 
@@ -62,6 +62,22 @@ to log in automatically, and whether to add **encrypted persistence**.
 - Windows: the `.exe` asks for administrator rights (UAC) because raw disk
   access needs them.
 
+## Linux: which systems it runs on
+
+One AppImage per CPU type covers glibc and musl distros (tested in containers:
+Alpine, Void musl, Debian 11, Ubuntu 22.04 and 24.04). AppRun tests whether the
+program starts with the host's glibc (2.35 or newer). If not, it uses the glibc
+and libraries bundled in `usr/lib/compat`.
+
+- No FUSE ("cannot mount", common on Alpine): start it with
+  `--appimage-extract-and-run`.
+- It needs `pkexec` (with a running polkit agent) or `sudo` to write to the
+  stick. With neither, run it as root, for example with `doas`.
+- `GOONR_INSTALLER_COMPAT=1` forces the bundled glibc. In that mode host input
+  methods (fcitx, ibus) and OpenGL are off.
+- GoonR OS itself is x86_64 only, so a stick written on an ARM computer boots
+  x86_64 PCs, not that computer.
+
 ## Building
 
 ```bash
@@ -69,11 +85,16 @@ make && make test          # native build + unprivileged tests (image files only
 REAL_ISO=../iso/xfce/goonros-xfce-dinit-YYYYMMDD-x86_64.iso GUI=1 make test
 python3 tests/qemu-liveuser-test.py   # boots an installer-written image 3x in QEMU
 ./build-appimage.sh        # dist/GoonR-OS-Installer-x86_64.AppImage (ubuntu:22.04 in docker)
+ARCH=aarch64 ./build-appimage.sh      # the ARM one; needs emulation, see below
+make test-appimage ARCH=x86_64        # flashes image files in containers of several distros
 ./build-windows.sh         # dist/GoonR-OS-Installer.exe (llvm-mingw + MSYS2 GTK, wine)
 ```
 
 Toolchains and the MSYS2 runtime are cached in `~/.cache/goonr-installer`.
-The AppImage needs glibc ≥ 2.35 (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
+The AppImage packages come from the docker image `goonr-installer-build:$ARCH`,
+which is made on the first build (slow); delete it to get updated packages.
+Building or testing aarch64 on an x86_64 machine needs QEMU user emulation,
+once per boot: `docker run --privileged --rm tonistiigi/binfmt --install arm64`
 The Windows build renders text with pango's FreeType/fontconfig backend
 (`PANGOCAIRO_BACKEND=fc`), which reads the Windows font folder. The bundled
 `etc/fonts` config is needed for that.
@@ -81,7 +102,8 @@ The Windows build renders text with pango's FreeType/fontconfig backend
 Test hooks (they only ever target a regular image file):
 `GOONR_INSTALLER_TEST_TARGET=<file>` adds an image file as a target;
 `GOONR_INSTALLER_AUTORUN=1` with `GOONR_TEST_{ISO,USER,PASSWORD,AUTOLOGIN,PERSIST}`
-flashes it without dialogs; `GOONR_INSTALLER_SCREENSHOT=<png>` saves the window.
+flashes it without dialogs, and `GOONR_TEST_ELEVATE=1` makes that go through
+pkexec/sudo; `GOONR_INSTALLER_SCREENSHOT=<png>` saves the window.
 
 ## Limits
 

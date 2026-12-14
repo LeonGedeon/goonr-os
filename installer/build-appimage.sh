@@ -25,6 +25,8 @@ for t in linuxdeploy appimagetool; do
     if [[ ! -x $f ]]; then
         url_var=${t^^}_URL
         curl -fL --retry 3 -o "$f.part" "${!url_var}"
+        # QEMU user emulation refuses ELF files with the AppImage marker in bytes 8-10.
+        printf '\0\0\0' | dd of="$f.part" bs=1 seek=8 conv=notrunc status=none
         chmod +x "$f.part"
         mv "$f.part" "$f"
     fi
@@ -39,12 +41,19 @@ if [[ -z ${IN_CONTAINER:-} && -z ${NATIVE:-} ]]; then
     IMAGE=goonr-installer-build:$ARCH
     echo "==> Preparing $IMAGE (ubuntu:22.04, $PLATFORM; slow the first time)"
     docker build --platform "$PLATFORM" -t "$IMAGE" - <<'EOF'
+FROM ubuntu:24.04 AS glibc
+RUN mkdir /opt/glibc && cd /usr/lib/*-linux-gnu && cp -L ld-linux-*.so.* /opt/glibc/ld.so && \
+    cp -L libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libanl.so.1 \
+        libresolv.so.2 libnss_files.so.2 libnss_dns.so.2 libnss_compat.so.2 /opt/glibc/ && \
+    cp -r /usr/lib/locale/C.utf8 /opt/glibc/
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive PKGSYSTEM_ENABLE_FSYNC=0
 RUN echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/unsafe-io && apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends build-essential pkg-config libgtk-3-dev \
         librsvg2-common libglib2.0-bin adwaita-icon-theme gtk-update-icon-cache file \
-        ca-certificates curl squashfs-tools zsync >/dev/null
+        ca-certificates curl squashfs-tools zsync >/dev/null || \
+    dpkg --configure -a || dpkg --configure -a   # ldconfig can crash under QEMU
+COPY --from=glibc /opt/glibc /opt/glibc
 EOF
     echo "==> Building"
     docker run --rm --platform "$PLATFORM" --user "$(id -u):$(id -g)" \
@@ -119,26 +128,38 @@ echo "==> Bundling the fallback glibc"
 C=$A/usr/lib/compat
 mkdir -p "$C/locale"
 needed() { readelf -d "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
+# ldconfig crashes now and then under QEMU user emulation: ask once, retry.
+libs=
+for _ in 1 2 3 4 5 6 7 8 9 10; do libs=$(ldconfig -p) && break; libs=; done
+[[ -n $libs ]] || { echo "ERROR: ldconfig -p failed" >&2; exit 1; }
+lib_path() { awk -v so="$1" '$1 == so && !n++ { print $NF }' <<<"$libs"; }
+# glibc itself first, complete, so that a copy from the host never mixes in.
+# The container has a newer one in /opt/glibc: before 2.36, programs started
+# through ld.so on aarch64 lose getauxval() and GLib aborts (glibc bug 23293).
+if [[ -d /opt/glibc ]]; then
+    cp /opt/glibc/*.so* "$C/"
+    cp -r /opt/glibc/C.utf8 "$C/locale/"
+else
+    cp -L "$(readelf -l "$A/usr/bin/goonr-installer" | sed -n 's/.*interpreter: \(.*\)\]/\1/p')" "$C/ld.so"
+    libc_dir=$(dirname "$(lib_path libc.so.6)")
+    for so in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libanl.so.1 \
+              libresolv.so.2 libnss_files.so.2 libnss_dns.so.2 libnss_compat.so.2; do
+        cp -L "$libc_dir/$so" "$C/$so"
+    done
+    cp -r /usr/lib/locale/C.utf8 "$C/locale/"
+fi
+chmod 755 "$C/ld.so"
 mapfile -t queue < <(find "$A/usr/bin" "$A/usr/lib" -type f)
 while (( ${#queue[@]} )); do
     f=${queue[0]}; queue=("${queue[@]:1}")
     while read -r so; do
         [[ $so == ld-linux-* || -e $A/usr/lib/$so || -e $C/$so ]] && continue
-        src=$(ldconfig -p | awk -v so="$so" '$1 == so && !n++ { print $NF }')
+        src=$(lib_path "$so")
         [[ -n $src ]] || { echo "ERROR: $so (needed by $f) not found" >&2; exit 1; }
         cp -L "$src" "$C/$so"
         queue+=("$C/$so")
     done < <(needed "$f")
 done
-cp -L "$(readelf -l "$A/usr/bin/goonr-installer" | sed -n 's/.*interpreter: \(.*\)\]/\1/p')" "$C/ld.so"
-chmod 755 "$C/ld.so"
-# The rest of glibc: a copy from the host must never mix with the bundled one.
-libc_dir=$(dirname "$(ldconfig -p | awk '$1 == "libc.so.6" && !n++ { print $NF }')")
-for so in libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libanl.so.1 libresolv.so.2 \
-          libnss_files.so.2 libnss_dns.so.2 libnss_compat.so.2; do
-    cp -L "$libc_dir/$so" "$C/$so"
-done
-cp -r /usr/lib/locale/C.utf8 "$C/locale/"
 tools/check-appdir.sh "$A"
 echo "    $(ls "$C"/*.so* | wc -l) files, $(du -sh "$C" | cut -f1)"
 

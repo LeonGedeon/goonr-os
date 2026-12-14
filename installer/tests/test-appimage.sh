@@ -14,7 +14,16 @@ FILE=$(readlink -f "${APPIMAGE_FILE:-dist/GoonR-OS-Installer-$ARCH.AppImage}")
 T=$(mktemp -d "${TMPDIR:-/tmp}/goonr-appimage-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 
-APT='RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb fonts-dejavu-core libgtk-3-0 >/dev/null'
+if [[ $ARCH != "$(uname -m)" ]]; then
+    # QEMU user emulation refuses ELF files with the AppImage marker in bytes
+    # 8-10; real hardware does not care.  Test a copy without it.
+    [[ $(dd if="$FILE" bs=1 skip=8 count=3 status=none | od -An -tx1 | tr -d ' ') == 414902 ]] &&
+        ok "AppImage marker present" || bad "no AppImage marker in $FILE"
+    cp "$FILE" "$T/emulated.AppImage"; FILE=$T/emulated.AppImage
+    printf '\0\0\0' | dd of="$FILE" bs=1 seek=8 conv=notrunc status=none
+fi
+
+APT='RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xvfb fonts-dejavu-core libgtk-3-0 >/dev/null || dpkg --configure -a || dpkg --configure -a'
 image() { # image NAME: build the test image (cached by docker), prints its tag
     local tag=goonr-installer-test:$1-$ARCH
     case $1 in
