@@ -232,6 +232,10 @@ if [ -n "${REAL_ISO:-}" ]; then
     if [ -n "${KEEP_IMAGE:-}" ]; then cp --sparse=always "$T/img" "$KEEP_IMAGE"; echo "  kept image at $KEEP_IMAGE"; fi
 fi
 
+echo "== front end start-up hooks"
+rc=0; out=$(env -u DISPLAY -u WAYLAND_DISPLAY "$B/goonr-installer" --probe 2>&1) || rc=$?
+[ "$rc" = 0 ] && [ "$out" = "GOONR-PROBE OK" ] && ok "--probe works without a display" || bad "--probe: rc=$rc $out"
+
 if [ -n "${GUI:-}" ]; then
     echo "== GTK front end (autorun against a test image)"
     truncate -s 0 "$T/img"; truncate -s 2G "$T/img"
@@ -244,6 +248,22 @@ if [ -n "${GUI:-}" ]; then
     h=$(sed -n 's/^hash=//p' <<<"$c"); salt=$(cut -d'$' -f3 <<<"$h")
     grep -qx 'user=tester' <<<"$c" && grep -qx 'autologin=0' <<<"$c" && ok "GUI wrote user/autologin" || bad "GUI cfg: $c"
     [ "$h" = "$(openssl passwd -6 -salt "$salt" 'secret pass')" ] && ok "GUI hash is the password's" || bad "GUI hash $h"
+
+    gui_run() { # gui_run VAR=VALUE... PROGRAM: autorun against a fresh image, prints output
+        truncate -s 0 "$T/img"; truncate -s 2G "$T/img"
+        env GOONR_INSTALLER_TEST_TARGET="$T/img" GOONR_INSTALLER_AUTORUN=1 GOONR_TEST_ISO="$T/a.iso" \
+            GOONR_TEST_USER=tester GOONR_TEST_PASSWORD='secret pass' "$@" 2>&1 || true
+    }
+    # bwrap stays: some hosts' GTK loads icons through it.
+    mkdir -p "$T/path"; ln -sf "$(command -v bwrap || echo /nonexistent)" "$T/path/bwrap"
+    out=$(gui_run GOONR_TEST_ELEVATE=1 PATH="$T/path" /usr/bin/timeout 60 "$PWD/$B/goonr-installer")
+    grep -q 'Neither pkexec nor sudo is installed' <<<"$out" && ok "missing pkexec and sudo is explained" || bad "no elevation: $out"
+    python3 -c "import sys; sys.exit(any(open(sys.argv[1],'rb').read(1<<20)))" "$T/img" &&
+        ok "nothing written without elevation" || bad "image written without elevation"
+    # Under the AppImage's bundled loader /proc/self/exe is the loader, not us.
+    mkdir -p "$T/elsewhere"; cp "$B/goonr-installer" "$T/elsewhere/"
+    out=$(gui_run GOONR_INSTALLER_BIN="$PWD/$B/goonr-installer" timeout 120 "$T/elsewhere/goonr-installer")
+    grep -q '^AUTORUN OK' <<<"$out" && ok "GOONR_INSTALLER_BIN locates the helper" || bad "GOONR_INSTALLER_BIN: $out"
 fi
 
 echo

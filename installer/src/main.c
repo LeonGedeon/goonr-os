@@ -9,6 +9,8 @@
  *   GOONR_INSTALLER_TEST_TARGET=<image file>   adds the file as a target
  *   GOONR_INSTALLER_AUTORUN=1 + GOONR_TEST_{ISO,USER,PASSWORD,AUTOLOGIN,PERSIST}
  *                                              flashes the test target and exits
+ *   GOONR_TEST_ELEVATE=1                       with the above: go through pkexec/sudo
+ *                                              (the helper then refuses the image file)
  *   GOONR_INSTALLER_SCREENSHOT=<png>           saves the window and exits
  */
 #include <gtk/gtk.h>
@@ -475,6 +477,9 @@ static void cancel_job(App *a)
 
 static char *self_exe(void)
 {
+    /* Set by AppRun: under the bundled loader /proc/self/exe is the loader. */
+    const char *bin = g_getenv("GOONR_INSTALLER_BIN");
+    if (bin && g_file_test(bin, G_FILE_TEST_IS_EXECUTABLE)) return g_strdup(bin);
     return g_file_read_link("/proc/self/exe", NULL);
 }
 
@@ -634,13 +639,32 @@ static char *write_askpass(App *a)
     return path;
 }
 
+static gboolean have_program(const char *name)
+{
+    char *p = g_find_program_in_path(name);
+    g_free(p);
+    return p != NULL;
+}
+
+static gboolean have_elevation(void)
+{
+    return have_program("pkexec") || have_program("sudo");
+}
+
 static void start_job(App *a)
 {
     GError *e = NULL;
+    gboolean direct = (a->params.test_file && !g_getenv("GOONR_TEST_ELEVATE")) || geteuid() == 0;
     a->job_ok = FALSE;
     g_free(a->job_error);
     a->job_error = NULL;
     a->tried_sudo = FALSE;
+    if (!direct && !have_elevation()) {
+        a->job_error = g_strdup("Neither pkexec nor sudo is installed; nothing was written.\n\n"
+                                "Run the installer as root instead, for example with doas.");
+        job_done_ui(a);
+        return;
+    }
     char *helper = helper_path(a, &e);
     if (!helper) {
         a->job_error = g_strdup(e->message);
@@ -651,7 +675,7 @@ static void start_job(App *a)
     g_object_set_data_full(G_OBJECT(a->window), "helper", helper, g_free);
 
     gboolean ok;
-    if (a->params.test_file || geteuid() == 0) {
+    if (direct) {
         const char *argv[] = { helper, NULL };
         ok = launch(a, argv, &e);
     } else if (g_find_program_in_path("pkexec")) {
@@ -1151,6 +1175,8 @@ int main(int argc, char **argv)
     if (!g_getenv("PANGOCAIRO_BACKEND")) g_setenv("PANGOCAIRO_BACKEND", "fc", TRUE);
 #else
     if (argc >= 2 && !strcmp(argv[1], "--askpass")) return run_askpass(argc, argv);
+    /* AppRun asks whether the program loads with this host's libraries. */
+    if (argc >= 2 && !strcmp(argv[1], "--probe")) { puts("GOONR-PROBE OK"); return 0; }
 #endif
     App *a = g_new0(App, 1);
     a->pre_ready = g_string_new(NULL);
