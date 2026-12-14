@@ -107,6 +107,10 @@ try alpine fallback "plain" "$T/a.iso"
 try alpine fallback "non-ASCII ISO path" "$T/Obrázky/ľan š.iso"
 try alpine fallback "host LD_PRELOAD and LD_LIBRARY_PATH" "$T/a.iso" -e LD_PRELOAD=/nonexistent.so -e LD_LIBRARY_PATH=/lib
 LAST=
+mkdir "$T/gio"; echo "not a library" > "$T/gio/libhost.so"; chmod 755 "$T/gio/libhost.so"
+try alpine fallback "host GIO_EXTRA_MODULES" "$T/a.iso" -e GIO_EXTRA_MODULES="$T/gio"
+[[ -z $LAST ]] || { grep -q 'libhost.so' <<<"$LAST" && bad "host GIO module was tried: $(grep libhost.so <<<"$LAST")" || ok "host GIO modules ignored"; }
+LAST=
 try alpine fallback "sudo password dialog" "$T/a.iso" -e GOONR_TEST_ELEVATE=1 -e FAKE_SUDO=1
 [[ -z $LAST ]] || { grep -qx 'askpass=pw' <<<"$LAST" && ok "password reached sudo" || bad "askpass: $LAST"; }
 if [[ $ARCH == x86_64 ]]; then

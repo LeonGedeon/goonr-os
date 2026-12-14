@@ -31,7 +31,7 @@ if host_works; then
     LD_LIBRARY_PATH="$host_path" "$GOONR_INSTALLER_BIN" "$@"
 else
     # The host's preloads and locales do not fit the bundled glibc.
-    unset LD_PRELOAD LD_LIBRARY_PATH
+    unset LD_PRELOAD LD_LIBRARY_PATH GIO_EXTRA_MODULES
     # Nor do its OpenGL driver and GTK/GIO plugins, which GTK would dlopen.
     export GDK_GL=disable GIO_MODULE_DIR="$compat/no-modules" GTK_IM_MODULE_FILE=/dev/null
     LOCPATH="$compat/locale" LC_ALL=C.UTF-8 \

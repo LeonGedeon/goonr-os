@@ -64,8 +64,9 @@ to log in automatically, and whether to add **encrypted persistence**.
 
 ## Linux: which systems it runs on
 
-One AppImage per CPU type covers glibc and musl distros (tested in containers:
-Alpine, Void musl, Debian 11, Ubuntu 22.04 and 24.04). AppRun tests whether the
+One AppImage per CPU type covers glibc and musl distros. x86_64 is tested in
+Alpine, Void musl, Debian 11, Ubuntu 22.04 and 24.04 containers; aarch64 in
+Alpine and Ubuntu 22.04 under QEMU, not yet on real ARM hardware. AppRun tests whether the
 program starts with the host's glibc (2.35 or newer). If not, it uses the glibc
 and libraries bundled in `usr/lib/compat`.
 
@@ -92,7 +93,8 @@ make test-appimage ARCH=x86_64        # flashes image files in containers of sev
 
 Toolchains and the MSYS2 runtime are cached in `~/.cache/goonr-installer`.
 The AppImage packages come from the docker image `goonr-installer-build:$ARCH`,
-which is made on the first build (slow); delete it to get updated packages.
+which is made on the first build (slow). Docker caches its packages; run
+`docker builder prune` before a release build to get updated ones.
 Building or testing aarch64 on an x86_64 machine needs QEMU user emulation,
 once per boot: `docker run --privileged --rm tonistiigi/binfmt --install arm64`
 The Windows build renders text with pango's FreeType/fontconfig backend

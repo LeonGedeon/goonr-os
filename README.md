@@ -20,7 +20,8 @@ A privacy-focused live USB system based on [Artix Linux](https://artixlinux.org)
 1. Download the ISO and the installer for your system from
    [Releases](../../releases):
    - Linux: `GoonR-OS-Installer-x86_64.AppImage` (`chmod +x` it, then run it),
-     on glibc and musl distros alike. On an ARM computer use
+     on glibc and musl distros alike. If it cannot start because FUSE is
+     missing (common on Alpine), add `--appimage-extract-and-run`. On an ARM computer use
      `GoonR-OS-Installer-aarch64.AppImage`; the stick it writes still boots
      x86_64 PCs only.
    - Windows: `GoonR-OS-Installer.exe` (SmartScreen warns because it is not
