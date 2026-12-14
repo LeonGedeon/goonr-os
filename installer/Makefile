@@ -25,7 +25,12 @@ $(B)/crypt_test: tests/crypt_test.c src/crypt_sha512.c src/bdev_linux.c
 test: all $(B)/crypt_test
 	tests/test-installer.sh
 
+# Runs dist/GoonR-OS-Installer-$(ARCH).AppImage in containers of several distros.
+ARCH ?= x86_64
+test-appimage:
+	ARCH=$(ARCH) tests/test-appimage.sh
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all test clean
+.PHONY: all test test-appimage clean

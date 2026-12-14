@@ -618,8 +618,9 @@ static gboolean launch(App *a, const char *const *argv, GError **error)
 
 static char *write_askpass(App *a)
 {
-    const char *appimage = g_getenv("APPIMAGE");
-    char *exe = appimage ? g_strdup(appimage) : self_exe();
+    /* Not $APPIMAGE: starting that again needs FUSE, which may be missing. */
+    const char *apprun = g_getenv("GOONR_INSTALLER_APPRUN");
+    char *exe = apprun ? g_strdup(apprun) : self_exe();
     if (!exe) return NULL;
     char *dir = a->helper_copy_dir ? g_strdup(a->helper_copy_dir) : NULL;
     if (!dir) {

@@ -1,55 +1,70 @@
 #!/bin/bash
-# Builds dist/GoonR-OS-Installer-x86_64.AppImage.
+# Builds dist/GoonR-OS-Installer-$ARCH.AppImage (ARCH=x86_64 or aarch64).
 #
-# By default the build runs in an ubuntu:22.04 container (docker), so the
-# AppImage runs on any x86_64 distro with glibc >= 2.35, not only on the
-# build host.  NATIVE=1 builds on the host instead (needs gtk3 headers).
+# By default the build runs in an ubuntu:22.04 container (docker).  The
+# AppImage uses the host's glibc when that is >= 2.35 and otherwise (musl,
+# older glibc) the copy bundled in usr/lib/compat; see data/AppRun.
+# NATIVE=1 builds on the host instead (needs gtk3 headers, same CPU type).
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$PWD
 CACHE=${GOONR_BUILD_CACHE:-$HOME/.cache/goonr-installer}
+export ARCH=${ARCH:-x86_64}
+case $ARCH in
+    x86_64)  PLATFORM=linux/amd64 ;;
+    aarch64) PLATFORM=linux/arm64 ;;
+    *) echo "ERROR: ARCH must be x86_64 or aarch64, not $ARCH" >&2; exit 1 ;;
+esac
+OUT=dist/GoonR-OS-Installer-$ARCH.AppImage
 mkdir -p "$CACHE" dist
 
-LINUXDEPLOY_URL=https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
-APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+LINUXDEPLOY_URL=https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-$ARCH.AppImage
+APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage
 for t in linuxdeploy appimagetool; do
-    f=$CACHE/$t-x86_64.AppImage
+    f=$CACHE/$t-$ARCH.AppImage
     if [[ ! -x $f ]]; then
         url_var=${t^^}_URL
-        curl -fL --retry 3 -o "$f" "${!url_var}"
-        chmod +x "$f"
+        curl -fL --retry 3 -o "$f.part" "${!url_var}"
+        chmod +x "$f.part"
+        mv "$f.part" "$f"
     fi
 done
 
 if [[ -z ${IN_CONTAINER:-} && -z ${NATIVE:-} ]]; then
-    echo "==> Building inside ubuntu:22.04"
-    docker run --rm \
-        -e IN_CONTAINER=1 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    if ! docker run --rm --platform "$PLATFORM" ubuntu:22.04 true; then
+        echo "ERROR: cannot run $PLATFORM containers here.  For another CPU type, enable emulation first:" >&2
+        echo "  docker run --privileged --rm tonistiigi/binfmt --install ${PLATFORM#linux/}" >&2
+        exit 1
+    fi
+    IMAGE=goonr-installer-build:$ARCH
+    echo "==> Preparing $IMAGE (ubuntu:22.04, $PLATFORM; slow the first time)"
+    docker build --platform "$PLATFORM" -t "$IMAGE" - <<'EOF'
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive PKGSYSTEM_ENABLE_FSYNC=0
+RUN echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/unsafe-io && apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends build-essential pkg-config libgtk-3-dev \
+        librsvg2-common libglib2.0-bin adwaita-icon-theme gtk-update-icon-cache file \
+        ca-certificates curl squashfs-tools zsync >/dev/null
+EOF
+    echo "==> Building"
+    docker run --rm --platform "$PLATFORM" --user "$(id -u):$(id -g)" \
+        -e IN_CONTAINER=1 -e ARCH="$ARCH" -e HOME=/tmp \
         -v "$ROOT:/src" -v "$CACHE:/cache" -e GOONR_BUILD_CACHE=/cache \
-        ubuntu:22.04 bash -c '
-            set -e
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends build-essential pkg-config libgtk-3-dev \
-                librsvg2-common libglib2.0-bin adwaita-icon-theme gtk-update-icon-cache file \
-                ca-certificates curl squashfs-tools zsync >/dev/null
-            cd /src && ./build-appimage.sh
-            chown -R "$HOST_UID:$HOST_GID" /src/build /src/dist'
-    sha256sum dist/GoonR-OS-Installer-x86_64.AppImage
+        "$IMAGE" /src/build-appimage.sh
+    sha256sum "$OUT"
     exit 0
 fi
 
 export APPIMAGE_EXTRACT_AND_RUN=1
-B=$ROOT/build/appimage
+B=$ROOT/build/appimage-$ARCH
 A=$B/AppDir
 rm -rf "$B"
 mkdir -p "$A/usr/bin" "$A/usr/share/applications" "$A/usr/share/icons/hicolor/256x256/apps" \
          "$A/usr/share/glib-2.0/schemas" "$A/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders" "$A/usr/share/icons"
 
 echo "==> Compiling"
-rm -f build/goonr-installer build/goonr-flash-helper build/resources.c
-make -s all
-cp build/goonr-installer build/goonr-flash-helper "$A/usr/bin/"
+make -s B="build/appimage-$ARCH/obj" all
+cp "$B/obj/goonr-installer" "$B/obj/goonr-flash-helper" "$A/usr/bin/"
 cp data/goonr-installer.desktop "$A/usr/share/applications/"
 cp data/goonr-installer.png "$A/usr/share/icons/hicolor/256x256/apps/"
 # The helper is run by pkexec/sudo with a clean environment: it must be static.
@@ -75,38 +90,22 @@ grep -q '@APPDIR@' "$A/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in" || { echo
 
 cp /usr/share/glib-2.0/schemas/org.gtk.Settings.*.gschema.xml "$A/usr/share/glib-2.0/schemas/"
 glib-compile-schemas "$A/usr/share/glib-2.0/schemas"
+# gdk-pixbuf recognizes images through the MIME database; small systems have none.
+mkdir -p "$A/usr/share/mime"
+cp /usr/share/mime/mime.cache "$A/usr/share/mime/"
 for t in Adwaita hicolor; do
     [[ -d /usr/share/icons/$t ]] && cp -r "/usr/share/icons/$t" "$A/usr/share/icons/"
 done
 cp data/goonr-installer.png "$A/usr/share/icons/hicolor/256x256/apps/"
 for t in Adwaita hicolor; do gtk-update-icon-cache -q -f -t "$A/usr/share/icons/$t" || true; done
 
-cat > "$A/AppRun" <<'EOF'
-#!/bin/sh
-# GoonR OS Installer AppRun: bundled GTK 3 runtime, host fonts and display.
-HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas"
-export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"
-cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-GDK_PIXBUF_MODULE_FILE="$(mktemp "$cache_dir/goonr-installer-pixbuf.XXXXXX")" || exit 1
-sed "s|@APPDIR@|$HERE|g" "$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in" > "$GDK_PIXBUF_MODULE_FILE"
-export GDK_PIXBUF_MODULE_FILE
-# Host GTK themes/modules are built for the host's GTK, not the bundled one.
-export GTK_THEME="${GOONR_GTK_THEME:-Adwaita:dark}"
-unset GTK_MODULES GTK3_MODULES GTK_PATH GTK_EXE_PREFIX GTK_DATA_PREFIX
-"$HERE/usr/bin/goonr-installer" "$@"
-status=$?
-rm -f "$GDK_PIXBUF_MODULE_FILE"
-exit $status
-EOF
-chmod +x "$A/AppRun"
+cp data/AppRun "$A/AppRun"
+chmod 755 "$A/AppRun"
 
 echo "==> Bundling libraries"
 ld_args=()
 for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do ld_args+=(--deploy-deps-only "$f"); done
-"$CACHE/linuxdeploy-x86_64.AppImage" --appdir "$A" \
+"$CACHE/linuxdeploy-$ARCH.AppImage" --appdir "$A" \
     -e "$A/usr/bin/goonr-installer" \
     -d "$A/usr/share/applications/goonr-installer.desktop" \
     -i "$A/usr/share/icons/hicolor/256x256/apps/goonr-installer.png" \
@@ -114,7 +113,35 @@ for f in "$A"/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/*.so; do ld_args+=(--deploy-
 # linuxdeploy may have replaced AppRun with a symlink; keep ours.
 [[ -L $A/AppRun ]] && { echo "ERROR: AppRun was replaced" >&2; exit 1; }
 
+echo "==> Bundling the fallback glibc"
+# linuxdeploy leaves glibc and a few libraries (X11, fontconfig, ...) to the
+# host.  Collect those, and what they need in turn, for hosts without them.
+C=$A/usr/lib/compat
+mkdir -p "$C/locale"
+needed() { readelf -d "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
+mapfile -t queue < <(find "$A/usr/bin" "$A/usr/lib" -type f)
+while (( ${#queue[@]} )); do
+    f=${queue[0]}; queue=("${queue[@]:1}")
+    while read -r so; do
+        [[ $so == ld-linux-* || -e $A/usr/lib/$so || -e $C/$so ]] && continue
+        src=$(ldconfig -p | awk -v so="$so" '$1 == so && !n++ { print $NF }')
+        [[ -n $src ]] || { echo "ERROR: $so (needed by $f) not found" >&2; exit 1; }
+        cp -L "$src" "$C/$so"
+        queue+=("$C/$so")
+    done < <(needed "$f")
+done
+cp -L "$(readelf -l "$A/usr/bin/goonr-installer" | sed -n 's/.*interpreter: \(.*\)\]/\1/p')" "$C/ld.so"
+chmod 755 "$C/ld.so"
+# The rest of glibc: a copy from the host must never mix with the bundled one.
+libc_dir=$(dirname "$(ldconfig -p | awk '$1 == "libc.so.6" && !n++ { print $NF }')")
+for so in libpthread.so.0 libdl.so.2 librt.so.1 libutil.so.1 libanl.so.1 libresolv.so.2 \
+          libnss_files.so.2 libnss_dns.so.2 libnss_compat.so.2; do
+    cp -L "$libc_dir/$so" "$C/$so"
+done
+cp -r /usr/lib/locale/C.utf8 "$C/locale/"
+tools/check-appdir.sh "$A"
+echo "    $(ls "$C"/*.so* | wc -l) files, $(du -sh "$C" | cut -f1)"
+
 echo "==> Packing"
-ARCH=x86_64 "$CACHE/appimagetool-x86_64.AppImage" --no-appstream "$A" \
-    dist/GoonR-OS-Installer-x86_64.AppImage >/dev/null
-ls -la dist/GoonR-OS-Installer-x86_64.AppImage
+"$CACHE/appimagetool-$ARCH.AppImage" --no-appstream "$A" "$OUT" >/dev/null
+ls -la "$OUT"

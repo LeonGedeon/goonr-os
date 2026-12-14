@@ -1,0 +1,42 @@
+#!/bin/sh
+# GoonR OS Installer AppRun: bundled GTK 3 runtime, host fonts and display.
+#
+# Normally the program uses the host's glibc.  Where that cannot work (musl
+# distros, glibc older than the build's) it runs under the glibc bundled in
+# usr/lib/compat.  GOONR_INSTALLER_COMPAT=1 forces that.
+HERE="$(dirname "$(readlink -f "$0")")"
+lib="$HERE/usr/lib"
+compat="$lib/compat"
+export GOONR_INSTALLER_APPRUN="$HERE/AppRun"
+export GOONR_INSTALLER_BIN="$HERE/usr/bin/goonr-installer"
+export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GSETTINGS_SCHEMA_DIR="$HERE/usr/share/glib-2.0/schemas"
+export GDK_PIXBUF_MODULEDIR="$lib/gdk-pixbuf-2.0/2.10.0/loaders"
+cache_dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
+GDK_PIXBUF_MODULE_FILE="$(mktemp "$cache_dir/goonr-installer-pixbuf.XXXXXX")" || exit 1
+sed "s|@APPDIR@|$HERE|g" "$lib/gdk-pixbuf-2.0/2.10.0/loaders.cache.in" > "$GDK_PIXBUF_MODULE_FILE"
+export GDK_PIXBUF_MODULE_FILE
+# Host GTK themes/modules are built for the host's GTK, not the bundled one.
+export GTK_THEME="${GOONR_GTK_THEME:-Adwaita:dark}"
+unset GTK_MODULES GTK3_MODULES GTK_PATH GTK_EXE_PREFIX GTK_DATA_PREFIX
+
+# Never export the library path: host tools must not load our libraries.
+host_path="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+host_works() {
+    [ "${GOONR_INSTALLER_COMPAT:-0}" != 1 ] &&
+        ( LD_BIND_NOW=1 LD_LIBRARY_PATH="$host_path" "$GOONR_INSTALLER_BIN" --probe ) >/dev/null 2>&1
+}
+
+if host_works; then
+    LD_LIBRARY_PATH="$host_path" "$GOONR_INSTALLER_BIN" "$@"
+else
+    # The host's preloads and locales do not fit the bundled glibc.
+    unset LD_PRELOAD LD_LIBRARY_PATH
+    # Nor do its OpenGL driver and GTK/GIO plugins, which GTK would dlopen.
+    export GDK_GL=disable GIO_MODULE_DIR="$compat/no-modules" GTK_IM_MODULE_FILE=/dev/null
+    LOCPATH="$compat/locale" LC_ALL=C.UTF-8 \
+        "$compat/ld.so" --library-path "$compat:$lib" "$GOONR_INSTALLER_BIN" "$@"
+fi
+status=$?
+rm -f "$GDK_PIXBUF_MODULE_FILE"
+exit $status
